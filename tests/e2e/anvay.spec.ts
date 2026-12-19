@@ -271,8 +271,8 @@ test("full workflow: import, analyze, inspect citation, courtroom revision, plan
 }) => {
   await setupMockedApi(page);
 
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: /ANVAY/i })).toBeVisible();
+  await page.goto("/", { waitUntil: "networkidle" });
+  await expect(page.getByRole("heading", { name: /ANVAY/i, level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Load Synthetic Demo Dataset" }).click();
   await expect(page.getByText(/Synthetic Demo Input Dataset/i)).toBeVisible();
 
@@ -375,14 +375,21 @@ test("automated axe-core WCAG 2.2 AA scan across major screens and viewports", a
 
   // Load demo & scan Overview, Vault, Life Fingerprint, Blind Spots
   await page.getByRole("button", { name: "Load Synthetic Demo Dataset" }).click();
-  for (const navLabel of [
-    "Overview",
-    "Evidence Vault",
-    "Life Fingerprint",
-    "Blind Spots",
-  ]) {
+  for (const [navLabel, headingMatch] of [
+    ["Overview", /Overview/i],
+    ["Evidence Vault", /Evidence Vault/i],
+    ["Life Fingerprint", /Life Fingerprint/i],
+    ["Blind Spots", /Blind Spot Detector/i],
+  ] as Array<[string, RegExp]>) {
     await page.getByRole("button", { name: navLabel }).click();
-    await page.waitForTimeout(250);
+    await expect(
+      page.getByRole("heading", { name: headingMatch, level: 1 })
+    ).toBeVisible();
+    await page.evaluate(async () => {
+      await Promise.all(
+        document.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))
+      );
+    });
     const axe = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa"])
       .analyze();

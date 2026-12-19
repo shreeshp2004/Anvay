@@ -337,6 +337,45 @@ export function OverviewSection({
 
       {error && <AlertBanner variant="error" title="Analysis Error" message={error} />}
 
+      {/* Guided 5-Step Reflection Journey */}
+      <section
+        aria-label="Reflection journey progress"
+        className="editorial-card rounded-2xl p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          {[
+            { num: 1, label: "Import Evidence", done: stats.totalRecords > 0, nav: "vault" as NavSection },
+            { num: 2, label: "Run Analysis", done: insights.length > 0, nav: "overview" as NavSection },
+            { num: 3, label: "AI Courtroom", done: insights.some((i) => i.status === "revised" || i.status === "accepted"), nav: "courtroom" as NavSection },
+            { num: 4, label: "Future Architect", done: strategicPriorities.length > 0, nav: "future" as NavSection },
+            { num: 5, label: "Story Studio", done: false, nav: "story" as NavSection },
+          ].map((step) => (
+            <button
+              key={step.num}
+              type="button"
+              onClick={() => onNavigate(step.nav)}
+              className="inline-flex items-center gap-2 rounded-full px-3 py-1.5 font-medium transition-opacity hover:opacity-80"
+              style={
+                step.done
+                  ? {
+                      backgroundColor: "var(--accent-emerald-soft)",
+                      color: "var(--accent-emerald-text)",
+                    }
+                  : {
+                      backgroundColor: "var(--bg-canvas-elevated)",
+                      color: "var(--text-secondary)",
+                    }
+              }
+            >
+              <span className="font-mono text-[10px] font-bold">
+                {step.done ? "✓" : step.num}
+              </span>
+              {step.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
       {/* 4 Editorial KPI Cards matching mockup */}
       <section aria-label="Annual snapshot metrics" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <button

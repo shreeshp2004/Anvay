@@ -15,6 +15,7 @@ import {
   MessageSquareText,
   Milestone,
   Moon,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -55,6 +56,8 @@ import type {
   TurningPoint,
   WorkspaceState,
 } from "@/lib/types";
+import { LandingPage } from "@/components/LandingPage";
+import { CommandPalette } from "@/components/modals/CommandPalette";
 import { ConsentModal } from "@/components/modals/ConsentModal";
 import { EvidenceDrawer } from "@/components/modals/EvidenceDrawer";
 import { AskSection } from "@/components/sections/AskSection";
@@ -126,6 +129,8 @@ export function AnvayApp() {
   const [hydrated, setHydrated] = useState(false);
   const [state, setState] = useState<WorkspaceState>(EMPTY_WORKSPACE_STATE);
   const [activeNav, setActiveNav] = useState<NavSection>("overview");
+  const [showLanding, setShowLanding] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
@@ -173,6 +178,18 @@ export function AnvayApp() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", state.theme);
   }, [state.theme]);
+
+  // Global Cmd+K / Ctrl+K command palette shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,6 +303,8 @@ export function AnvayApp() {
       analysisSummary: null,
       demoLoaded: true,
     }));
+    setShowLanding(false);
+    setActiveNav("overview");
     showToast(`Loaded ${demoEvidence.length} synthetic 2026 input records.`);
   };
 
@@ -991,7 +1010,15 @@ export function AnvayApp() {
     <div className="flex h-full flex-col justify-between p-4">
       <div className="space-y-5">
         <div className="flex items-center justify-between px-2">
-          <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setShowLanding(true);
+              setMobileMenuOpen(false);
+            }}
+            aria-label="Return to ANVAY landing page"
+            className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-85"
+          >
             <div
               className="flex h-8 w-8 items-center justify-center rounded-lg"
               style={{ backgroundColor: "rgba(150, 223, 193, 0.16)", color: "#a7e5cb" }}
@@ -1006,7 +1033,7 @@ export function AnvayApp() {
                 Your Year, Reconsidered
               </p>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -1025,6 +1052,23 @@ export function AnvayApp() {
             )}
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setPaletteOpen(true);
+            setMobileMenuOpen(false);
+          }}
+          className="flex w-full items-center justify-between rounded-xl bg-white/8 px-3 py-2 text-xs text-[#c8d6cf] transition-colors hover:bg-white/12"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            Quick jump…
+          </span>
+          <kbd className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px]">
+            Ctrl+K
+          </kbd>
+        </button>
 
         <nav aria-label="Main workspace navigation" className="space-y-0.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
@@ -1086,6 +1130,54 @@ export function AnvayApp() {
       </div>
     </div>
   );
+
+  if (showLanding) {
+    return (
+      <>
+        <LandingPage
+          theme={state.theme}
+          hasExistingData={state.evidence.length > 0}
+          evidenceCount={state.evidence.length}
+          onToggleTheme={() =>
+            setState((prev) => ({
+              ...prev,
+              theme: prev.theme === "light" ? "dark" : "light",
+            }))
+          }
+          onEnterWorkspace={(section) => {
+            if (section) setActiveNav(section);
+            setShowLanding(false);
+          }}
+          onLoadDemo={handleLoadDemo}
+        />
+        <CommandPalette
+          open={paletteOpen}
+          evidence={state.evidence}
+          theme={state.theme}
+          onClose={() => setPaletteOpen(false)}
+          onNavigate={(section) => {
+            setActiveNav(section);
+            setShowLanding(false);
+          }}
+          onInspectEvidence={(id) => {
+            setShowLanding(false);
+            setInspectedEvidenceId(id);
+          }}
+          onRunAnalysis={() => {
+            setShowLanding(false);
+            handleRunAnalysis();
+          }}
+          onLoadDemo={handleLoadDemo}
+          onToggleTheme={() =>
+            setState((prev) => ({
+              ...prev,
+              theme: prev.theme === "light" ? "dark" : "light",
+            }))
+          }
+        />
+      </>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row">
@@ -1313,6 +1405,23 @@ export function AnvayApp() {
         evidence={inspectedEvidence}
         requestedId={inspectedEvidenceId}
         onClose={() => setInspectedEvidenceId(null)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        evidence={state.evidence}
+        theme={state.theme}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={setActiveNav}
+        onInspectEvidence={setInspectedEvidenceId}
+        onRunAnalysis={() => handleRunAnalysis()}
+        onLoadDemo={handleLoadDemo}
+        onToggleTheme={() =>
+          setState((prev) => ({
+            ...prev,
+            theme: prev.theme === "light" ? "dark" : "light",
+          }))
+        }
       />
     </div>
   );

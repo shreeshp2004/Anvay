@@ -413,6 +413,29 @@ export function CourtroomSection({
                 </div>
               )}
 
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span>Quick challenge prompts:</span>
+                {[
+                  "This reflects a one-off exception rather than a year-long pattern.",
+                  "Another concurrent event may better explain this correlation.",
+                  "Missing months weaken this claim — please lower confidence.",
+                ].map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => setChallengeReason(prompt)}
+                    className="rounded-full border px-2.5 py-0.5 transition-colors hover:opacity-80"
+                    style={{
+                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-card)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {prompt.length > 38 ? `${prompt.slice(0, 37)}…` : prompt}
+                  </button>
+                ))}
+              </div>
+
               <div className="flex gap-2">
                 <input
                   id="challenge-reason"
