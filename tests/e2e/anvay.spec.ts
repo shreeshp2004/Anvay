@@ -387,7 +387,7 @@ test("automated axe-core WCAG 2.2 AA scan across major screens and viewports", a
     ).toBeVisible();
     await page.evaluate(async () => {
       await Promise.all(
-        document.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))
+        document.getAnimations().map((a) => a.finished.catch(() => {}))
       );
     });
     const axe = await new AxeBuilder({ page })
