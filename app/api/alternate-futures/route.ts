@@ -10,6 +10,7 @@ import {
 } from "@/lib/schemas";
 import {
   PROMPT_INJECTION_DEFENSE,
+  checkJsonBodySize,
   checkRateLimit,
   safeErrorResponse,
   wrapUntrustedData,
@@ -34,6 +35,15 @@ export async function POST(request: Request) {
       status: 429,
       code: "RATE_LIMITED",
       message: `Too many requests. Retry in ${rl.retryAfterSeconds}s.`,
+    });
+  }
+
+  const sizeCheck = checkJsonBodySize(request);
+  if (!sizeCheck.ok) {
+    return safeErrorResponse({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the 1.5 MB limit.",
     });
   }
 

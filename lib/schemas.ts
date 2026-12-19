@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
 
+export const PrivacyLevelSchema = z.enum(["public", "private", "sensitive"]);
+
 export const EvidenceSourceTypeSchema = z.enum([
   "csv",
   "json",
@@ -11,6 +13,8 @@ export const EvidenceSourceTypeSchema = z.enum([
   "image",
   "audio",
   "journal",
+  "activity",
+  "retrospective",
   "reflection",
 ]);
 
@@ -22,6 +26,7 @@ export const EvidenceSchema = z.object({
   excerpt: z.string().min(1).max(4000),
   observation: z.string().min(1).max(2000),
   isPrivate: z.boolean(),
+  privacy: PrivacyLevelSchema.optional(),
   verified: z.boolean(),
   sourceType: EvidenceSourceTypeSchema.optional(),
   amount: z.number().finite().optional(),
@@ -29,6 +34,7 @@ export const EvidenceSchema = z.object({
   contextNote: z.string().max(2000).optional(),
   isSynthetic: z.boolean().optional(),
   createdAt: z.string().max(64).optional(),
+  fingerprint: z.string().max(64).optional(),
 });
 
 export const InsightConfidenceSchema = z.enum(["strong", "moderate", "weak"]);
@@ -47,6 +53,14 @@ export const InsightKindSchema = z.enum([
   "blind_spot",
 ]);
 
+export const ChallengeModeSchema = z.enum([
+  "disagree",
+  "context",
+  "counter_evidence",
+  "alternative",
+  "reconsider",
+]);
+
 export const InsightRevisionSchema = z.object({
   timestamp: z.string(),
   previousTitle: z.string(),
@@ -60,8 +74,10 @@ export const InsightRevisionSchema = z.object({
     "insufficient_evidence",
     "manual_update",
   ]),
+  challengeMode: ChallengeModeSchema.optional(),
   reason: z.string(),
   changedFields: z.array(z.string()),
+  explanation: z.string().optional(),
 });
 
 export const InsightSchema = z.object({
@@ -74,6 +90,7 @@ export const InsightSchema = z.object({
   alternativeExplanations: z.array(z.string().max(600)).max(12),
   limitations: z.array(z.string().max(600)).max(12),
   status: InsightStatusSchema,
+  version: z.string().max(24).optional(),
   kind: InsightKindSchema.optional(),
   explanation: z.string().max(2000).optional(),
   epistemicNote: z.string().max(600).optional(),
@@ -100,6 +117,11 @@ export const ActionPlanItemSchema = z.object({
   milestones: z.array(z.string().max(400)).max(20),
   resourceConstraints: z.array(z.string().max(400)).max(20),
   reviewDate: z.string().regex(isoDateRegex).nullable(),
+  monthlyActions: z.array(z.string()).optional(),
+  weeklyHabits: z.array(z.string()).optional(),
+  successIndicators: z.array(z.string()).optional(),
+  obstacles: z.array(z.string()).optional(),
+  contingencyPlans: z.array(z.string()).optional(),
 });
 
 // ---- Gemini Structured Output Schemas ----
@@ -108,30 +130,11 @@ export const GeminiExtractionOutputSchema = z.object({
   records: z
     .array(
       z.object({
-        date: z
-          .string()
-          .nullable()
-          .describe(
-            "Explicitly documented date in YYYY-MM-DD format, or null if no date is present. NEVER invent a date."
-          ),
-        category: z
-          .string()
-          .describe(
-            "Concise category such as Work, Health, Learning, Finance, Relationships, Projects, Personal, Reflection, or Routine."
-          ),
-        excerpt: z
-          .string()
-          .describe("Verbatim short excerpt from the source material."),
-        observation: z
-          .string()
-          .describe(
-            "Strictly factual observation grounded only in the excerpt without speculation or scores."
-          ),
-        amount: z
-          .number()
-          .nullable()
-          .optional()
-          .describe("Numeric monetary amount only if explicitly present."),
+        date: z.string().nullable(),
+        category: z.string(),
+        excerpt: z.string(),
+        observation: z.string(),
+        amount: z.number().nullable().optional(),
         currency: z.string().nullable().optional(),
       })
     )
@@ -140,6 +143,7 @@ export const GeminiExtractionOutputSchema = z.object({
 });
 
 export const GeminiAnalysisOutputSchema = z.object({
+  yearInOneLine: z.string().max(300).optional(),
   insights: z
     .array(
       z.object({
@@ -157,16 +161,76 @@ export const GeminiAnalysisOutputSchema = z.object({
     )
     .min(1)
     .max(16),
+  turningPoints: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        date: z.string().nullable(),
+        title: z.string().min(1).max(180),
+        summary: z.string().min(1).max(600),
+        impact: z.string().min(1).max(400),
+        kind: z.enum([
+          "milestone",
+          "behavior_shift",
+          "decision",
+          "pattern",
+          "setback",
+        ]),
+        evidenceIds: z.array(z.string()).max(20),
+        confidence: InsightConfidenceSchema,
+      })
+    )
+    .max(12)
+    .optional(),
+  butterflyConnections: z
+    .array(
+      z.object({
+        fromEventId: z.string().min(1).max(80),
+        toEventId: z.string().min(1).max(80),
+        relationshipType: z.enum([
+          "correlation",
+          "plausible_influence",
+          "documented_causation",
+        ]),
+        explanation: z.string().min(1).max(500),
+        uncertaintyNote: z.string().min(1).max(400),
+        evidenceIds: z.array(z.string()).max(20),
+      })
+    )
+    .max(12)
+    .optional(),
+  blindSpots: z
+    .array(
+      z.object({
+        kind: z.enum([
+          "missing_data",
+          "underrepresented",
+          "inconsistency",
+          "unresolved_goal",
+          "insufficient_evidence",
+        ]),
+        title: z.string().min(1).max(180),
+        summary: z.string().min(1).max(500),
+        whyItMatters: z.string().min(1).max(500),
+        question: z.string().min(1).max(400),
+        monthOrCategory: z.string().min(1).max(100),
+        evidenceIds: z.array(z.string()).max(20),
+      })
+    )
+    .max(10)
+    .optional(),
   intentions: z
     .array(
       z.object({
         goal: z.string().min(1).max(300),
         sourceEvidenceIds: z.array(z.string()).max(20),
+        documentedActions: z.array(z.string()).max(8).optional(),
         outcomeEvidenceIds: z.array(z.string()).max(20),
         contradictoryEvidenceIds: z.array(z.string()).max(20),
         alignment: z.enum(["aligned", "partial", "conflicting", "unknown"]),
         assessment: z.string().min(1).max(800),
         unknownFactors: z.array(z.string()).max(8),
+        suggestedNextSteps: z.array(z.string()).max(6).optional(),
       })
     )
     .max(12),
@@ -207,6 +271,30 @@ export const GeminiAskOutputSchema = z.object({
 });
 
 export const GeminiPlanOutputSchema = z.object({
+  priorities: z
+    .array(
+      z.object({
+        rank: z.number(),
+        title: z.string().min(1).max(160),
+        summary: z.string().min(1).max(400),
+        rationale: z.string().min(1).max(800),
+        evidenceIds: z.array(z.string()).max(20),
+        quarterFocus: z.string().min(1).max(60),
+      })
+    )
+    .max(5)
+    .optional(),
+  quarters: z
+    .array(
+      z.object({
+        quarter: z.enum(["Q1", "Q2", "Q3", "Q4"]),
+        theme: z.string().min(1).max(120),
+        deliverables: z.array(z.string()).max(8),
+        evidenceIds: z.array(z.string()).max(15),
+      })
+    )
+    .max(4)
+    .optional(),
   plans: z
     .array(
       z.object({
@@ -228,6 +316,11 @@ export const GeminiPlanOutputSchema = z.object({
         milestones: z.array(z.string().min(1).max(300)).min(1).max(8),
         resourceConstraints: z.array(z.string().min(1).max(300)).min(1).max(6),
         reviewDate: z.string().nullable(),
+        monthlyActions: z.array(z.string()).max(8).optional(),
+        weeklyHabits: z.array(z.string()).max(8).optional(),
+        successIndicators: z.array(z.string()).max(8).optional(),
+        obstacles: z.array(z.string()).max(6).optional(),
+        contingencyPlans: z.array(z.string()).max(6).optional(),
       })
     )
     .min(1)
@@ -256,6 +349,7 @@ export const GeminiStoryOutputSchema = z.object({
   title: z.string().min(1).max(180),
   subtitle: z.string().min(1).max(260),
   yearLabel: z.string().min(1).max(40),
+  yearInOneSentence: z.string().max(400).optional(),
   openingNote: z.string().min(1).max(1000),
   sections: z
     .array(
@@ -263,6 +357,14 @@ export const GeminiStoryOutputSchema = z.object({
         heading: z.string().min(1).max(160),
         body: z.string().min(1).max(1600),
         kind: z.enum([
+          "year_sentence",
+          "defining_moments",
+          "achievements",
+          "lessons",
+          "unexpected_discoveries",
+          "unfinished_chapters",
+          "commitments",
+          "future_letter",
           "milestone",
           "lesson",
           "achievement",
@@ -273,8 +375,9 @@ export const GeminiStoryOutputSchema = z.object({
       })
     )
     .min(1)
-    .max(10),
+    .max(12),
   closingCommitment: z.string().min(1).max(800),
+  letterToFutureSelf: z.string().max(1800).optional(),
 });
 
 // ---- API Request Schemas ----
@@ -282,12 +385,14 @@ export const GeminiStoryOutputSchema = z.object({
 export const AnalyzeRequestSchema = z.object({
   evidence: z.array(EvidenceSchema).min(1).max(500),
   consentConfirmed: z.literal(true),
+  sensitiveConsentConfirmed: z.boolean().optional(),
   focusNote: z.string().max(1000).optional(),
 });
 
 export const CourtroomRequestSchema = z.object({
   insight: InsightSchema,
   evidence: z.array(EvidenceSchema).min(1).max(500),
+  challengeMode: ChallengeModeSchema.optional(),
   challengeReason: z.string().min(5).max(2000),
   additionalEvidenceText: z.string().max(4000).optional(),
   additionalEvidenceDate: z.string().regex(isoDateRegex).nullable().optional(),

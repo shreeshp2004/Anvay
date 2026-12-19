@@ -1,3 +1,5 @@
+export type PrivacyLevel = "public" | "private" | "sensitive";
+
 export type EvidenceSourceType =
   | "csv"
   | "json"
@@ -7,6 +9,8 @@ export type EvidenceSourceType =
   | "image"
   | "audio"
   | "journal"
+  | "activity"
+  | "retrospective"
   | "reflection";
 
 export interface Evidence {
@@ -16,15 +20,18 @@ export interface Evidence {
   category: string;
   excerpt: string;
   observation: string;
+  /** Kept in sync with `privacy !== "public"` for compatibility */
   isPrivate: boolean;
+  /** Three-tier privacy classification: public | private | sensitive */
+  privacy?: PrivacyLevel;
   verified: boolean;
-  /** Optional metadata extracted deterministically from structured inputs */
   sourceType?: EvidenceSourceType;
   amount?: number;
   currency?: string;
   contextNote?: string;
   isSynthetic?: boolean;
   createdAt?: string;
+  fingerprint?: string;
 }
 
 export type InsightConfidence = "strong" | "moderate" | "weak";
@@ -37,6 +44,13 @@ export type InsightKind =
   | "contradiction"
   | "blind_spot";
 
+export type ChallengeMode =
+  | "disagree"
+  | "context"
+  | "counter_evidence"
+  | "alternative"
+  | "reconsider";
+
 export interface InsightRevision {
   timestamp: string;
   previousTitle: string;
@@ -44,8 +58,10 @@ export interface InsightRevision {
   previousConfidence: InsightConfidence;
   previousStatus: InsightStatus;
   verdict: CourtroomVerdictType | "manual_update";
+  challengeMode?: ChallengeMode;
   reason: string;
   changedFields: string[];
+  explanation?: string;
 }
 
 export interface Insight {
@@ -58,6 +74,7 @@ export interface Insight {
   alternativeExplanations: string[];
   limitations: string[];
   status: InsightStatus;
+  version?: string;
   kind?: InsightKind;
   explanation?: string;
   epistemicNote?: string;
@@ -71,11 +88,32 @@ export interface IntentionComparison {
   id: string;
   goal: string;
   sourceEvidenceIds: string[];
+  documentedActions?: string[];
   outcomeEvidenceIds: string[];
   contradictoryEvidenceIds: string[];
   alignment: IntentionAlignment;
   assessment: string;
   unknownFactors: string[];
+  suggestedNextSteps?: string[];
+}
+
+export type BlindSpotKind =
+  | "missing_data"
+  | "underrepresented"
+  | "inconsistency"
+  | "unresolved_goal"
+  | "insufficient_evidence";
+
+export interface BlindSpotItem {
+  id: string;
+  kind: BlindSpotKind;
+  title: string;
+  summary: string;
+  whyItMatters: string;
+  question: string;
+  monthOrCategory: string;
+  evidenceIds: string[];
+  answeredEvidenceId?: string;
 }
 
 export interface MissingChapterQuestion {
@@ -85,6 +123,39 @@ export interface MissingChapterQuestion {
   question: string;
   rationale: string;
   answeredEvidenceId?: string;
+}
+
+export type TurningPointKind =
+  | "milestone"
+  | "behavior_shift"
+  | "decision"
+  | "pattern"
+  | "setback";
+
+export interface TurningPoint {
+  id: string;
+  date: string | null;
+  title: string;
+  summary: string;
+  impact: string;
+  kind: TurningPointKind;
+  evidenceIds: string[];
+  confidence: InsightConfidence;
+}
+
+export type ButterflyRelation =
+  | "correlation"
+  | "plausible_influence"
+  | "documented_causation";
+
+export interface ButterflyConnection {
+  id: string;
+  fromEventId: string;
+  toEventId: string;
+  relationshipType: ButterflyRelation;
+  explanation: string;
+  uncertaintyNote: string;
+  evidenceIds: string[];
 }
 
 export type CourtroomVerdictType =
@@ -97,10 +168,13 @@ export interface CourtroomRecord {
   id: string;
   insightId: string;
   timestamp: string;
+  challengeMode?: ChallengeMode;
   challengeReason: string;
   additionalEvidenceText?: string;
   verdict: CourtroomVerdictType;
   rationale: string;
+  originalTitle?: string;
+  originalConclusion?: string;
   revisedTitle: string | null;
   revisedConclusion: string | null;
   revisedConfidence: InsightConfidence | null;
@@ -111,6 +185,7 @@ export interface CourtroomRecord {
 }
 
 export type PlanHorizon = "30d" | "90d" | "annual";
+export type PriorityStatus = "pending" | "accepted" | "rejected";
 
 export interface PlanAction {
   id: string;
@@ -118,6 +193,24 @@ export interface PlanAction {
   cadence: string;
   weekLabel: string;
   completed: boolean;
+}
+
+export interface StrategicPriority {
+  id: string;
+  rank: number;
+  title: string;
+  summary: string;
+  rationale: string;
+  evidenceIds: string[];
+  quarterFocus: string;
+  status: PriorityStatus;
+}
+
+export interface QuarterMilestone {
+  quarter: "Q1" | "Q2" | "Q3" | "Q4";
+  theme: string;
+  deliverables: string[];
+  evidenceIds: string[];
 }
 
 export interface ActionPlanItem {
@@ -131,6 +224,17 @@ export interface ActionPlanItem {
   milestones: string[];
   resourceConstraints: string[];
   reviewDate: string | null;
+  monthlyActions?: string[];
+  weeklyHabits?: string[];
+  successIndicators?: string[];
+  obstacles?: string[];
+  contingencyPlans?: string[];
+}
+
+export interface FutureBlueprint {
+  priorities: StrategicPriority[];
+  quarters: QuarterMilestone[];
+  plans: ActionPlanItem[];
 }
 
 export interface AlternateScenario {
@@ -147,11 +251,26 @@ export interface AlternateScenario {
   createdAt: string;
 }
 
+export type StorySlideKind =
+  | "year_sentence"
+  | "defining_moments"
+  | "achievements"
+  | "lessons"
+  | "unexpected_discoveries"
+  | "unfinished_chapters"
+  | "commitments"
+  | "future_letter"
+  | "milestone"
+  | "lesson"
+  | "achievement"
+  | "commitment"
+  | "reflection";
+
 export interface StorySection {
   id: string;
   heading: string;
   body: string;
-  kind: "milestone" | "lesson" | "achievement" | "commitment" | "reflection";
+  kind: StorySlideKind;
   evidenceIds: string[];
   excluded?: boolean;
 }
@@ -159,6 +278,7 @@ export interface StorySection {
 export interface FirewallReport {
   publicEvidenceSubmitted: number;
   privateEvidenceBlocked: number;
+  sensitiveEvidenceBlocked: number;
   unapprovedEvidenceBlocked: number;
   insightsUsed: number;
   insightsBlocked: number;
@@ -171,9 +291,11 @@ export interface PublicStory {
   title: string;
   subtitle: string;
   yearLabel: string;
+  yearInOneSentence?: string;
   openingNote: string;
   sections: StorySection[];
   closingCommitment: string;
+  letterToFutureSelf?: string;
   generatedAt: string;
   firewallReport: FirewallReport;
 }
@@ -200,6 +322,7 @@ export interface IngestionFileReport {
   fileName: string;
   status: "success" | "partial" | "error";
   recordsExtracted: number;
+  duplicatesSkipped?: number;
   usedAi: boolean;
   error?: string;
   warnings?: string[];
@@ -211,6 +334,7 @@ export interface MonthlyBucket {
   count: number;
   publicCount: number;
   privateCount: number;
+  sensitiveCount: number;
   expenseTotal: number;
   categories: Record<string, number>;
 }
@@ -220,6 +344,7 @@ export interface DatasetStats {
   datedRecords: number;
   undatedRecords: number;
   privateCount: number;
+  sensitiveCount: number;
   publicCount: number;
   verifiedCount: number;
   dateRange: { start: string | null; end: string | null };
@@ -233,11 +358,31 @@ export interface DatasetStats {
   expenseRecordCount: number;
 }
 
+export type LifeDimensionKey =
+  | "Productivity"
+  | "Learning"
+  | "Relationships"
+  | "Finances"
+  | "Personal Growth"
+  | "Well-being";
+
+export interface LifeDimensionStat {
+  dimension: LifeDimensionKey;
+  count: number;
+  /** Relative evidence density 0-100 scaled to highest dimension; 0 if no records. NOT a subjective score. */
+  densityPercent: number;
+  sharePercent: number;
+  sufficient: boolean;
+  categoriesMatched: string[];
+  evidenceIds: string[];
+}
+
 export interface AnalysisSummary {
   analyzedAt: string;
   model: string;
   evidenceCount: number;
   rejectedCitationsCount: number;
+  yearInOneLine?: string;
   dataGaps: string[];
 }
 
@@ -245,23 +390,33 @@ export interface WorkspaceState {
   evidence: Evidence[];
   insights: Insight[];
   intentions: IntentionComparison[];
+  turningPoints: TurningPoint[];
+  butterflyConnections: ButterflyConnection[];
+  blindSpots: BlindSpotItem[];
   missingQuestions: MissingChapterQuestion[];
   courtroomRecords: CourtroomRecord[];
   plans: ActionPlanItem[];
+  strategicPriorities: StrategicPriority[];
+  quarterMilestones: QuarterMilestone[];
   scenarios: AlternateScenario[];
   story: PublicStory | null;
   chatMessages: ChatMessage[];
   analysisSummary: AnalysisSummary | null;
   consentConfirmed: boolean;
+  sensitiveConsentConfirmed: boolean;
   consentTimestamp: string | null;
   demoLoaded: boolean;
+  theme: "light" | "dark";
 }
 
 export type NavSection =
   | "overview"
   | "vault"
-  | "timeline"
+  | "fingerprint"
+  | "turning-points"
   | "courtroom"
+  | "blind-spots"
+  | "butterfly"
   | "ask"
   | "future"
   | "story";

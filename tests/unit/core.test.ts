@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyPrivacyFirewall,
   computeDatasetStats,
+  computeLifeFingerprint,
+  deduplicateEvidence,
   formatStoryAsMarkdown,
+  formatStoryAsPlainText,
   generatePlanIcs,
+  getPrivacyLevel,
   normalizeDate,
   runLedgerTool,
   validateEvidenceReferences,
@@ -17,7 +21,11 @@ import {
 } from "@/lib/parsers";
 import { buildSyntheticDemoEvidence } from "@/lib/demo-dataset";
 import { GeminiAnalysisOutputSchema } from "@/lib/schemas";
-import { parseAndValidateJson } from "@/lib/gemini";
+import {
+  normalizeGeminiError,
+  parseAndValidateJson,
+  redactSecrets,
+} from "@/lib/gemini";
 import { wrapUntrustedData } from "@/lib/security";
 import type { ActionPlanItem, Evidence, Insight, PublicStory } from "@/lib/types";
 
@@ -233,7 +241,7 @@ describe("Privacy Firewall", () => {
 });
 
 describe("Deterministic numerical aggregation & synthetic demo dataset", () => {
-  it("computes coverage, missing months (Mar & Aug), private records, and exact spend sums", () => {
+  it("computes coverage, missing months (Mar & Aug), private/sensitive records, and exact spend sums", () => {
     const demo = buildSyntheticDemoEvidence();
     const stats = computeDatasetStats(demo);
 
@@ -241,12 +249,58 @@ describe("Deterministic numerical aggregation & synthetic demo dataset", () => {
     expect(stats.totalRecords).toBeGreaterThan(25);
     expect(stats.missingMonths).toEqual(["2026-03", "2026-08"]);
     expect(stats.coveragePercent).toBe(83);
-    expect(stats.privateCount).toBe(1); // May therapy/health reflection
+    expect(stats.sensitiveCount).toBe(1); // May therapy/health reflection
+    expect(stats.privateCount).toBe(10); // Expense rows defaulted to private
     expect(stats.totalExpenses).toBe(215 + 340 + 390 + 410 + 365 + 120 + 235 + 210 + 275 + 95);
 
     const toolRes = runLedgerTool(demo, "get_monthly_totals", { month: "2026-05" });
     const months = toolRes.months as Array<{ expenseTotal: number }>;
     expect(months[0].expenseTotal).toBe(410);
+  });
+
+  it("deduplicates imported evidence and computes 6-dimension Life Fingerprint density", () => {
+    const demo = buildSyntheticDemoEvidence();
+    const dedup = deduplicateEvidence(demo, [demo[0], demo[1]]);
+    expect(dedup.unique).toHaveLength(0);
+    expect(dedup.duplicateCount).toBe(2);
+
+    const dims = computeLifeFingerprint(demo);
+    expect(dims).toHaveLength(6);
+    expect(dims.every((d) => d.densityPercent >= 0 && d.densityPercent <= 100)).toBe(true);
+    expect(getPrivacyLevel({ isPrivate: true, privacy: "sensitive" })).toBe("sensitive");
+  });
+
+  it("blocks sensitive records in Privacy Firewall alongside private records", () => {
+    const pub: Evidence = {
+      id: "EV-P",
+      source: "s",
+      date: "2026-01-01",
+      category: "Projects",
+      excerpt: "Public win",
+      observation: "Public win",
+      isPrivate: false,
+      privacy: "public",
+      verified: true,
+    };
+    const sens: Evidence = {
+      id: "EV-S",
+      source: "s",
+      date: "2026-01-02",
+      category: "Health",
+      excerpt: "Sensitive health note",
+      observation: "Sensitive note",
+      isPrivate: true,
+      privacy: "sensitive",
+      verified: true,
+    };
+    const res = applyPrivacyFirewall({
+      evidence: [pub, sens],
+      approvedEvidenceIds: ["EV-P", "EV-S"],
+      insights: [],
+      plans: [],
+    });
+    expect(res.publicEvidence.map((e) => e.id)).toEqual(["EV-P"]);
+    expect(res.report.sensitiveEvidenceBlocked).toBe(1);
   });
 });
 
@@ -308,6 +362,7 @@ describe("Gemini response validation, prompt-injection fencing, and exports", ()
       firewallReport: {
         publicEvidenceSubmitted: 1,
         privateEvidenceBlocked: 1,
+        sensitiveEvidenceBlocked: 0,
         unapprovedEvidenceBlocked: 0,
         insightsUsed: 1,
         insightsBlocked: 0,
@@ -319,5 +374,42 @@ describe("Gemini response validation, prompt-injection fencing, and exports", ()
     const md = formatStoryAsMarkdown(story);
     expect(md).toContain("Keep Me");
     expect(md).not.toContain("Drop Me");
+
+    const txt = formatStoryAsPlainText(story);
+    expect(txt).toContain("KEEP ME");
+    expect(txt).not.toContain("DROP ME");
+  });
+
+  it("normalizes Gemini HTTP errors cleanly and redacts API keys", () => {
+    const authErr = normalizeGeminiError(
+      new Error(
+        '{"error":{"code":401,"message":"API key not valid. Key AQ.Ab8RN6TESTKEY1234567890","status":"UNAUTHENTICATED"}}'
+      )
+    );
+    expect(authErr.status).toBe(401);
+    expect(authErr.code).toBe("GEMINI_AUTH_ERROR");
+    expect(authErr.message).not.toContain("AQ.Ab8RN6");
+
+    const notFoundErr = normalizeGeminiError(
+      new Error('{"error":{"code":404,"message":"This model is no longer available"}}')
+    );
+    expect(notFoundErr.status).toBe(404);
+    expect(notFoundErr.code).toBe("GEMINI_MODEL_NOT_FOUND");
+
+    expect(redactSecrets("AIzaSyDUMMYKEY12345678901234567890")).toBe("[REDACTED]");
+    expect(redactSecrets("AQ.FAKE_TEST_KEY_000000000000")).toBe("[REDACTED]");
+  });
+
+  it("executes all deterministic Ask ANVAY ledger tools accurately", () => {
+    const demo = buildSyntheticDemoEvidence();
+    const cats = runLedgerTool(demo, "get_category_counts", {});
+    expect((cats.categories as Record<string, number>).Finance).toBe(10);
+
+    const range = runLedgerTool(demo, "get_date_range_summary", {});
+    expect(range.sensitiveCount).toBe(1);
+    expect((range.dateRange as { start: string }).start).toBe("2026-01-06");
+
+    const found = runLedgerTool(demo, "lookup_evidence", { query: "Atlas" });
+    expect(found.matchCount as number).toBeGreaterThan(0);
   });
 });

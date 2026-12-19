@@ -16,6 +16,9 @@ export class GeminiServiceError extends Error {
     message: string,
     public readonly code:
       | "GEMINI_NOT_CONFIGURED"
+      | "GEMINI_AUTH_ERROR"
+      | "GEMINI_MODEL_NOT_FOUND"
+      | "GEMINI_RATE_LIMITED"
       | "GEMINI_TIMEOUT"
       | "GEMINI_API_ERROR"
       | "GEMINI_INVALID_OUTPUT",
@@ -24,6 +27,88 @@ export class GeminiServiceError extends Error {
     super(message);
     this.name = "GeminiServiceError";
   }
+}
+
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED]")
+    .replace(/AQ\.[0-9A-Za-z\-_\.]{16,}/g, "[REDACTED]");
+}
+
+/**
+ * Convert raw @google/genai SDK errors (which often embed JSON bodies) into clean,
+ * actionable, secret-free GeminiServiceError instances.
+ */
+export function normalizeGeminiError(err: unknown): GeminiServiceError {
+  if (err instanceof GeminiServiceError) return err;
+
+  let status =
+    typeof err === "object" && err !== null
+      ? Number((err as { status?: number }).status) || 0
+      : 0;
+  let message =
+    err instanceof Error ? err.message : "Unknown Gemini API error";
+
+  // Extract nested JSON message if SDK wrapped the HTTP response body
+  const jsonStart = message.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(message.slice(jsonStart)) as {
+        error?: { code?: number; message?: string; status?: string };
+      };
+      if (parsed.error?.code && !status) status = parsed.error.code;
+      if (parsed.error?.message) message = parsed.error.message;
+    } catch {
+      // Keep original message if not valid JSON
+    }
+  }
+
+  const safeMsg = redactSecrets(message).slice(0, 260);
+  const lower = safeMsg.toLowerCase();
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes("api key not valid") ||
+    lower.includes("unauthenticated") ||
+    lower.includes("access_token_type_unsupported")
+  ) {
+    return new GeminiServiceError(
+      "Gemini API key was rejected or revoked (401). Update GEMINI_API_KEY in .env.local with a valid Google AI Studio key and restart the server.",
+      "GEMINI_AUTH_ERROR",
+      401
+    );
+  }
+
+  if (status === 404 || lower.includes("no longer available")) {
+    return new GeminiServiceError(
+      `Configured model "${getGeminiModelName()}" is unavailable (404). Set GEMINI_MODEL in .env.local (e.g. gemini-3.5-flash-lite) and restart. (${safeMsg})`,
+      "GEMINI_MODEL_NOT_FOUND",
+      404
+    );
+  }
+
+  if (status === 429 || lower.includes("quota") || lower.includes("rate limit")) {
+    return new GeminiServiceError(
+      `Gemini rate limit or quota reached (429). Wait briefly and retry. (${safeMsg})`,
+      "GEMINI_RATE_LIMITED",
+      429
+    );
+  }
+
+  if (status === 503 || lower.includes("high demand")) {
+    return new GeminiServiceError(
+      `Gemini model "${getGeminiModelName()}" is temporarily overloaded (503). Retry shortly or switch GEMINI_MODEL to gemini-3.5-flash-lite / gemini-3.1-flash-lite.`,
+      "GEMINI_API_ERROR",
+      503
+    );
+  }
+
+  return new GeminiServiceError(
+    `Gemini API error: ${safeMsg}`,
+    "GEMINI_API_ERROR",
+    status >= 400 && status < 600 ? status : 502
+  );
 }
 
 export function getGeminiModelName(): string {
@@ -110,22 +195,7 @@ async function callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
       break;
     }
   }
-  if (lastError instanceof GeminiServiceError) throw lastError;
-  const status =
-    typeof lastError === "object" && lastError !== null
-      ? Number((lastError as { status?: number }).status) || 502
-      : 502;
-  const rawMessage =
-    lastError instanceof Error ? lastError.message : "Unknown Gemini error";
-  // Never echo potential secrets (AIza... or AQ.... auth keys) in error text
-  const safeMessage = rawMessage
-    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, "[REDACTED]")
-    .replace(/AQ\.[0-9A-Za-z\-_\.]{20,}/g, "[REDACTED]");
-  throw new GeminiServiceError(
-    `Gemini API error: ${safeMessage.slice(0, 300)}`,
-    "GEMINI_API_ERROR",
-    status >= 400 && status < 600 ? status : 502
-  );
+  throw normalizeGeminiError(lastError);
 }
 
 /**

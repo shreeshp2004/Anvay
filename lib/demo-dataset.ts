@@ -188,13 +188,14 @@ export function buildSyntheticDemoEvidence(): Evidence[] {
     "journal",
     { isSynthetic: true }
   ).records.map((rec) => {
-    const isPrivateHealthNote = /private health reflection|therapist|insomnia/i.test(
+    const isSensitiveHealthNote = /private health reflection|therapist|insomnia/i.test(
       rec.excerpt
     );
     return {
       ...rec,
-      category: isPrivateHealthNote ? "Health" : rec.category,
-      isPrivate: isPrivateHealthNote,
+      category: isSensitiveHealthNote ? "Health" : rec.category,
+      isPrivate: isSensitiveHealthNote,
+      privacy: isSensitiveHealthNote ? ("sensitive" as const) : ("public" as const),
       verified: true,
     };
   });
@@ -203,19 +204,34 @@ export function buildSyntheticDemoEvidence(): Evidence[] {
     DEMO_EXPENSES_CSV,
     "demo-synthetic-expenses-2026.csv",
     { isSynthetic: true }
-  ).records.map((r) => ({ ...r, verified: true }));
+  ).records.map((r) => ({
+    ...r,
+    privacy: "private" as const,
+    isPrivate: true,
+    verified: true,
+  }));
 
   const calendar = parseIcsToEvidence(
     DEMO_CALENDAR_ICS,
     "demo-synthetic-calendar-2026.ics",
     { isSynthetic: true }
-  ).records.map((r) => ({ ...r, isPrivate: false, verified: true }));
+  ).records.map((r) => ({
+    ...r,
+    privacy: "public" as const,
+    isPrivate: false,
+    verified: true,
+  }));
 
   const projects = parseJsonToEvidence(
     DEMO_PROJECT_LOGS_JSON,
     "demo-synthetic-project-logs-2026.json",
     { isSynthetic: true }
-  ).records.map((r) => ({ ...r, isPrivate: false, verified: true }));
+  ).records.map((r) => ({
+    ...r,
+    privacy: "public" as const,
+    isPrivate: false,
+    verified: true,
+  }));
 
   return [...journal, ...expenses, ...calendar, ...projects].sort((a, b) =>
     (a.date ?? "9999-99-99").localeCompare(b.date ?? "9999-99-99")

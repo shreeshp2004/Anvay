@@ -1,18 +1,23 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  CalendarDays,
   Compass,
   Database,
+  EyeOff,
+  Fingerprint,
   Gavel,
+  GitBranch,
   LayoutDashboard,
-  Lock,
   Menu,
   MessageSquareText,
+  Milestone,
+  Moon,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -25,37 +30,77 @@ import {
 import { buildSyntheticDemoEvidence } from "@/lib/demo-dataset";
 import {
   computeDatasetStats,
+  deduplicateEvidence,
   generateEvidenceId,
+  getPrivacyLevel,
 } from "@/lib/evidence-utils";
 import type {
   ActionPlanItem,
   AlternateScenario,
+  BlindSpotItem,
+  ButterflyConnection,
+  ChallengeMode,
   ChatMessage,
   CourtroomRecord,
   Evidence,
   IngestionFileReport,
   Insight,
   InsightStatus,
-  MissingChapterQuestion,
   NavSection,
+  PrivacyLevel,
+  PriorityStatus,
   PublicStory,
+  QuarterMilestone,
+  StrategicPriority,
+  TurningPoint,
   WorkspaceState,
 } from "@/lib/types";
 import { ConsentModal } from "@/components/modals/ConsentModal";
 import { EvidenceDrawer } from "@/components/modals/EvidenceDrawer";
 import { AskSection } from "@/components/sections/AskSection";
+import { BlindSpotsSection } from "@/components/sections/BlindSpotsSection";
 import { CourtroomSection } from "@/components/sections/CourtroomSection";
-import { FutureSection } from "@/components/sections/FutureSection";
 import { OverviewSection } from "@/components/sections/OverviewSection";
-import { StorySection } from "@/components/sections/StorySection";
-import { TimelineSection } from "@/components/sections/TimelineSection";
 import { VaultSection } from "@/components/sections/VaultSection";
+import { LoadingPanel } from "@/components/ui/Badges";
+
+// Lazy-load heavier visualization & secondary workflow bundles for fast initial load
+const LifeFingerprintSection = dynamic(
+  () =>
+    import("@/components/sections/LifeFingerprintSection").then(
+      (m) => m.LifeFingerprintSection
+    ),
+  { loading: () => <LoadingPanel label="Loading Life Fingerprint visualizations…" /> }
+);
+const TurningPointsSection = dynamic(
+  () =>
+    import("@/components/sections/TurningPointsSection").then(
+      (m) => m.TurningPointsSection
+    ),
+  { loading: () => <LoadingPanel label="Loading Turning Points timeline…" /> }
+);
+const ButterflyEffectSection = dynamic(
+  () =>
+    import("@/components/sections/ButterflyEffectSection").then(
+      (m) => m.ButterflyEffectSection
+    ),
+  { loading: () => <LoadingPanel label="Loading Butterfly Effect graph…" /> }
+);
+const FutureSection = dynamic(
+  () =>
+    import("@/components/sections/FutureSection").then((m) => m.FutureSection),
+  { loading: () => <LoadingPanel label="Loading Future Architect…" /> }
+);
+const StorySection = dynamic(
+  () =>
+    import("@/components/sections/StorySection").then((m) => m.StorySection),
+  { loading: () => <LoadingPanel label="Loading Story Studio…" /> }
+);
 
 interface GeminiStatus {
   configured: boolean;
   model: string;
   modelAvailable?: boolean;
-  availableModels?: string[];
   message?: string;
   error?: string;
 }
@@ -67,8 +112,11 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "vault", label: "Evidence Vault", icon: Database },
-  { id: "timeline", label: "Timeline", icon: CalendarDays },
+  { id: "fingerprint", label: "Life Fingerprint", icon: Fingerprint },
+  { id: "turning-points", label: "Turning Points", icon: Milestone },
   { id: "courtroom", label: "AI Courtroom", icon: Gavel },
+  { id: "blind-spots", label: "Blind Spots", icon: EyeOff },
+  { id: "butterfly", label: "Butterfly Effect", icon: GitBranch },
   { id: "ask", label: "Ask ANVAY", icon: MessageSquareText },
   { id: "future", label: "Future Architect", icon: Compass },
   { id: "story", label: "Story Studio", icon: BookOpen },
@@ -80,23 +128,18 @@ export function AnvayApp() {
   const [activeNav, setActiveNav] = useState<NavSection>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Citation drawer & courtroom selection
   const [inspectedEvidenceId, setInspectedEvidenceId] = useState<string | null>(null);
   const [selectedCourtroomId, setSelectedCourtroomId] = useState<string | null>(null);
 
-  // Gemini status
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null);
   const [isVerifyingModel, setIsVerifyingModel] = useState(false);
 
-  // Consent gate
-  const pendingActionRef = useRef<(() => Promise<void>) | null>(null);
+  const pendingActionRef = useRef<((includeSensitive: boolean) => Promise<void>) | null>(null);
   const [consentModalOpen, setConsentModalOpen] = useState(false);
   const [pendingActionLabel, setPendingActionLabel] = useState<string | null>(null);
 
-  // Toast / inline status messages
-  const [toast, setToast] = useState<{ kind: "success" | "info"; text: string } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  // Per-module loading & error states
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string | null>(null);
   const [lastReports, setLastReports] = useState<IngestionFileReport[]>([]);
@@ -104,6 +147,7 @@ export function AnvayApp() {
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
 
   const [isVerifyingClaim, setIsVerifyingClaim] = useState(false);
   const [courtroomError, setCourtroomError] = useState<string | null>(null);
@@ -120,14 +164,16 @@ export function AnvayApp() {
   const [isGeneratingStory, setIsGeneratingStory] = useState(false);
   const [storyError, setStoryError] = useState<string | null>(null);
 
-  const showToast = useCallback((text: string, kind: "success" | "info" = "success") => {
-    setToast({ text, kind });
-    setTimeout(() => {
-      setToast((curr) => (curr?.text === text ? null : curr));
-    }, 4000);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => setToast((curr) => (curr === text ? null : curr)), 4000);
   }, []);
 
-  // Load workspace from IndexedDB and probe Gemini status on mount
+  // Apply light/dark theme attribute on <html>
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", state.theme);
+  }, [state.theme]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -155,7 +201,6 @@ export function AnvayApp() {
     };
   }, []);
 
-  // Persist workspace to IndexedDB after hydration
   useEffect(() => {
     if (!hydrated) return;
     void saveWorkspaceState(state);
@@ -174,11 +219,10 @@ export function AnvayApp() {
     [state.evidence, inspectedEvidenceId]
   );
 
-  // Require explicit consent before sending personal data to Gemini
   const runWithConsent = useCallback(
-    (label: string, action: () => Promise<void>) => {
+    (label: string, action: (includeSensitive: boolean) => Promise<void>) => {
       if (state.consentConfirmed) {
-        void action();
+        void action(state.sensitiveConsentConfirmed);
         return;
       }
       if (pendingActionLabel !== label) {
@@ -187,19 +231,20 @@ export function AnvayApp() {
       pendingActionRef.current = action;
       setConsentModalOpen(true);
     },
-    [state.consentConfirmed, pendingActionLabel]
+    [state.consentConfirmed, state.sensitiveConsentConfirmed, pendingActionLabel]
   );
 
-  const handleConfirmConsent = () => {
+  const handleConfirmConsent = (includeSensitive: boolean) => {
     const nextAction = pendingActionRef.current;
     pendingActionRef.current = null;
     setConsentModalOpen(false);
     setState((prev) => ({
       ...prev,
       consentConfirmed: true,
+      sensitiveConsentConfirmed: includeSensitive,
       consentTimestamp: new Date().toISOString(),
     }));
-    if (nextAction) void nextAction();
+    if (nextAction) void nextAction(includeSensitive);
   };
 
   const handleVerifyModel = async () => {
@@ -210,12 +255,11 @@ export function AnvayApp() {
       setGeminiStatus(data);
       showToast(
         data.modelAvailable
-          ? `Verified Gemini model: ${data.model}`
-          : "Checked Gemini model list.",
-        "info"
+          ? `Verified model: ${data.model}`
+          : data.error ?? "Model check completed."
       );
     } catch {
-      showToast("Could not reach /api/status verification endpoint.", "info");
+      showToast("Could not reach /api/status.");
     } finally {
       setIsVerifyingModel(false);
     }
@@ -228,27 +272,29 @@ export function AnvayApp() {
       evidence: demoEvidence,
       insights: [],
       intentions: [],
+      turningPoints: [],
+      butterflyConnections: [],
+      blindSpots: [],
       missingQuestions: [],
       courtroomRecords: [],
       plans: [],
+      strategicPriorities: [],
+      quarterMilestones: [],
       scenarios: [],
       story: null,
       chatMessages: [],
       analysisSummary: null,
       demoLoaded: true,
     }));
-    showToast(
-      `Loaded ${demoEvidence.length} synthetic 2026 input records (no pre-generated AI answers).`
-    );
+    showToast(`Loaded ${demoEvidence.length} synthetic 2026 input records.`);
   };
 
   const handleClearAll = async () => {
-    const confirmed = window.confirm(
-      "Clear all evidence, insights, plans, chat history, and stories from this browser's IndexedDB?"
-    );
-    if (!confirmed) return;
+    if (!window.confirm("Clear all evidence, insights, plans, chats, and stories from local IndexedDB?")) {
+      return;
+    }
     await clearWorkspaceState();
-    setState(EMPTY_WORKSPACE_STATE);
+    setState((prev) => ({ ...EMPTY_WORKSPACE_STATE, theme: prev.theme }));
     setLastReports([]);
     setAnalyzeError(null);
     setUploadError(null);
@@ -258,7 +304,7 @@ export function AnvayApp() {
     setScenarioError(null);
     setStoryError(null);
     setConsentModalOpen(false);
-    showToast("Cleared all local workspace data.", "info");
+    showToast("Cleared all local workspace data.");
   };
 
   const handleIngest = async (payload: {
@@ -271,7 +317,7 @@ export function AnvayApp() {
       setIsUploading(true);
       setUploadError(null);
       setUploadProgress(
-        `Processing ${payload.files.length} file(s)${payload.pastedText ? " + pasted text" : ""}…`
+        `Processing ${payload.files.length} file(s)${payload.pastedText ? " + pasted notes" : ""}…`
       );
       try {
         const fd = new FormData();
@@ -296,22 +342,25 @@ export function AnvayApp() {
         }
 
         const incoming = data.evidence ?? [];
-        setLastReports(data.reports ?? []);
-        if (incoming.length > 0) {
-          setState((prev) => {
-            const existingIds = new Set(prev.evidence.map((e) => e.id));
-            const unique = incoming.filter((e) => !existingIds.has(e.id));
-            return {
-              ...prev,
-              evidence: [...prev.evidence, ...unique],
-            };
-          });
-          showToast(`Added ${incoming.length} evidence record(s) (defaulted to Private).`);
-        }
-      } catch (err) {
-        setUploadError(
-          err instanceof Error ? err.message : "Network error during ingestion."
+        const { unique, duplicateCount } = deduplicateEvidence(state.evidence, incoming);
+        setLastReports(
+          (data.reports ?? []).map((r, i) =>
+            i === 0 && duplicateCount > 0
+              ? { ...r, duplicatesSkipped: duplicateCount }
+              : r
+          )
         );
+        if (unique.length > 0) {
+          setState((prev) => ({
+            ...prev,
+            evidence: [...prev.evidence, ...unique],
+          }));
+        }
+        showToast(
+          `Added ${unique.length} record(s)${duplicateCount > 0 ? ` (${duplicateCount} duplicate skipped)` : ""}.`
+        );
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Network error during ingestion.");
       } finally {
         setIsUploading(false);
         setUploadProgress(null);
@@ -319,16 +368,66 @@ export function AnvayApp() {
     };
 
     if (payload.useAi) {
-      runWithConsent("Gemini Multimodal Evidence Extraction", execute);
+      runWithConsent("Gemini Multimodal Evidence Extraction", () => execute());
     } else {
       await execute();
     }
   };
 
+  const handleAddManualEvidence = (record: {
+    date: string | null;
+    category: string;
+    excerpt: string;
+    observation: string;
+    source: string;
+    privacy: PrivacyLevel;
+    amount?: number;
+    currency?: string;
+  }) => {
+    const newId = generateEvidenceId(
+      record.source,
+      record.date,
+      record.excerpt,
+      state.evidence.length
+    );
+    const created: Evidence = {
+      id: newId,
+      source: record.source,
+      date: record.date,
+      category: record.category,
+      excerpt: record.excerpt,
+      observation: record.observation,
+      privacy: record.privacy,
+      isPrivate: record.privacy !== "public",
+      verified: true,
+      sourceType: "reflection",
+      ...(typeof record.amount === "number"
+        ? { amount: record.amount, currency: record.currency ?? "USD" }
+        : {}),
+      createdAt: new Date().toISOString(),
+    };
+    const { unique, duplicateCount } = deduplicateEvidence(state.evidence, [created]);
+    if (duplicateCount > 0) {
+      showToast("Duplicate record detected and skipped.");
+      return;
+    }
+    setState((prev) => ({ ...prev, evidence: [...unique, ...prev.evidence] }));
+    showToast(`Saved ${newId} (${record.privacy}).`);
+  };
+
   const handleUpdateEvidence = (id: string, patch: Partial<Evidence>) => {
     setState((prev) => ({
       ...prev,
-      evidence: prev.evidence.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      evidence: prev.evidence.map((e) => {
+        if (e.id !== id) return e;
+        const nextPrivacy = patch.privacy ?? getPrivacyLevel({ ...e, ...patch });
+        return {
+          ...e,
+          ...patch,
+          privacy: nextPrivacy,
+          isPrivate: nextPrivacy !== "public",
+        };
+      }),
     }));
   };
 
@@ -337,40 +436,51 @@ export function AnvayApp() {
       ...prev,
       evidence: prev.evidence.filter((e) => e.id !== id),
     }));
-    showToast("Evidence record removed.", "info");
+    showToast("Record deleted.");
   };
 
-  const handleBulkPrivacy = (isPrivate: boolean) => {
+  const handleBulkPrivacy = (privacy: PrivacyLevel) => {
     setState((prev) => ({
       ...prev,
-      evidence: prev.evidence.map((e) => ({ ...e, isPrivate })),
+      evidence: prev.evidence.map((e) => ({
+        ...e,
+        privacy,
+        isPrivate: privacy !== "public",
+      })),
     }));
-    showToast(
-      isPrivate
-        ? "Marked all evidence records as Private."
-        : "Marked all evidence records as Public."
-    );
+    showToast(`Updated all records to ${privacy}.`);
   };
 
   const handleRunAnalysis = (focusNote?: string) => {
-    runWithConsent("Annual Intelligence Engine Analysis", async () => {
+    if (isAnalyzing) return; // Prevent duplicate in-flight requests
+    runWithConsent("Annual Intelligence Engine Analysis", async (includeSensitive) => {
+      analyzeAbortRef.current?.abort();
+      const controller = new AbortController();
+      analyzeAbortRef.current = controller;
+
       setIsAnalyzing(true);
       setAnalyzeError(null);
       try {
         const res = await fetch("/api/analyze", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             evidence: state.evidence,
             consentConfirmed: true,
+            sensitiveConsentConfirmed: includeSensitive,
             ...(focusNote ? { focusNote } : {}),
           }),
         });
         const data = (await res.json()) as {
           insights?: Insight[];
           intentions?: WorkspaceState["intentions"];
-          missingQuestions?: MissingChapterQuestion[];
+          turningPoints?: TurningPoint[];
+          butterflyConnections?: ButterflyConnection[];
+          blindSpots?: BlindSpotItem[];
+          missingQuestions?: WorkspaceState["missingQuestions"];
           analysisSummary?: WorkspaceState["analysisSummary"];
+          cacheHit?: boolean;
           error?: string;
         };
         if (!res.ok) {
@@ -381,17 +491,24 @@ export function AnvayApp() {
           ...prev,
           insights: data.insights ?? [],
           intentions: data.intentions ?? [],
+          turningPoints: data.turningPoints ?? [],
+          butterflyConnections: data.butterflyConnections ?? [],
+          blindSpots: data.blindSpots ?? [],
           missingQuestions: data.missingQuestions ?? [],
           analysisSummary: data.analysisSummary ?? null,
         }));
         showToast(
-          `Generated ${(data.insights ?? []).length} citation-validated insight(s).`
+          `${data.cacheHit ? "Cached result: " : "Analyzed "}${(data.insights ?? []).length} insight(s), ${(data.turningPoints ?? []).length} turning point(s), ${(data.blindSpots ?? []).length} blind spot(s).`
         );
       } catch (err) {
-        setAnalyzeError(
-          err instanceof Error ? err.message : "Network error during analysis."
-        );
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        setAnalyzeError(err instanceof Error ? err.message : "Network error during analysis.");
       } finally {
+        if (analyzeAbortRef.current === controller) {
+          analyzeAbortRef.current = null;
+        }
         setIsAnalyzing(false);
       }
     });
@@ -402,42 +519,41 @@ export function AnvayApp() {
       ...prev,
       insights: prev.insights.map((ins) => {
         if (ins.id !== id) return ins;
-        const revisionHistory = [
-          ...(ins.revisionHistory ?? []),
-          {
-            timestamp: new Date().toISOString(),
-            previousTitle: ins.title,
-            previousConclusion: ins.conclusion,
-            previousConfidence: ins.confidence,
-            previousStatus: ins.status,
-            verdict: "manual_update" as const,
-            reason: `User changed status to ${status}.`,
-            changedFields: ["status"],
-          },
-        ];
-        return { ...ins, status, revisionHistory };
+        return {
+          ...ins,
+          status,
+          revisionHistory: [
+            ...(ins.revisionHistory ?? []),
+            {
+              timestamp: new Date().toISOString(),
+              previousTitle: ins.title,
+              previousConclusion: ins.conclusion,
+              previousConfidence: ins.confidence,
+              previousStatus: ins.status,
+              verdict: "manual_update",
+              reason: `User updated status to ${status}.`,
+              changedFields: ["status"],
+            },
+          ],
+        };
       }),
     }));
   };
 
-  const handleAnswerMissingQuestion = (
-    question: MissingChapterQuestion,
+  const handleAnswerBlindSpot = (
+    item: BlindSpotItem,
     answer: string,
     date: string | null
   ) => {
-    const newId = generateEvidenceId(
-      "reflection-gap",
-      date,
-      answer,
-      state.evidence.length
-    );
+    const newId = generateEvidenceId("blindspot", date, answer, state.evidence.length);
     const newRecord: Evidence = {
       id: newId,
-      source: `missing-chapter-${question.monthOrCategory}`,
+      source: `blind-spot-${item.monthOrCategory}`,
       date,
-      category: "Reflection",
+      category: "Personal Growth",
       excerpt: answer,
-      observation: `User reflection answering missing-chapter prompt: "${question.question}"`,
+      observation: `Reflection answering blind spot: "${item.question}"`,
+      privacy: "private",
       isPrivate: true,
       verified: true,
       sourceType: "reflection",
@@ -446,20 +562,21 @@ export function AnvayApp() {
     setState((prev) => ({
       ...prev,
       evidence: [...prev.evidence, newRecord],
-      missingQuestions: prev.missingQuestions.map((q) =>
-        q.id === question.id ? { ...q, answeredEvidenceId: newId } : q
+      blindSpots: prev.blindSpots.map((b) =>
+        b.id === item.id ? { ...b, answeredEvidenceId: newId } : b
       ),
     }));
-    showToast("Saved reflection as private evidence. Re-run Analysis to update insights.");
+    showToast("Saved reflection as Private evidence.");
   };
 
   const handleSubmitChallenge = async (payload: {
     insight: Insight;
+    challengeMode: ChallengeMode;
     challengeReason: string;
     additionalEvidenceText: string;
     additionalEvidenceDate: string | null;
   }) => {
-    runWithConsent("AI Courtroom Independent Verification", async () => {
+    runWithConsent("AI Courtroom Verification Pass", async () => {
       setIsVerifyingClaim(true);
       setCourtroomError(null);
       try {
@@ -472,11 +589,12 @@ export function AnvayApp() {
               payload.additionalEvidenceText,
               state.evidence.length
             ),
-            source: "courtroom-user-submission",
+            source: "courtroom-submission",
             date: payload.additionalEvidenceDate,
             category: "Context",
             excerpt: payload.additionalEvidenceText,
-            observation: `Additional evidence submitted while challenging insight "${payload.insight.title}".`,
+            observation: `Counter-evidence/context submitted during courtroom review of "${payload.insight.title}".`,
+            privacy: "private",
             isPrivate: true,
             verified: true,
             sourceType: "reflection",
@@ -491,6 +609,7 @@ export function AnvayApp() {
           body: JSON.stringify({
             insight: payload.insight,
             evidence: updatedEvidence,
+            challengeMode: payload.challengeMode,
             challengeReason: payload.challengeReason,
             additionalEvidenceText: payload.additionalEvidenceText || undefined,
             additionalEvidenceDate: payload.additionalEvidenceDate,
@@ -502,10 +621,9 @@ export function AnvayApp() {
           error?: string;
         };
         if (!res.ok || !data.record) {
-          setCourtroomError(data.error ?? "Courtroom verification failed.");
+          setCourtroomError(data.error ?? "Verification failed.");
           return;
         }
-
         const record = data.record;
         setState((prev) => ({
           ...prev,
@@ -513,10 +631,8 @@ export function AnvayApp() {
           courtroomRecords: [record, ...prev.courtroomRecords],
           insights: prev.insights.map((ins) => {
             if (ins.id !== payload.insight.id) return ins;
-            const changedFields: string[] = [];
-            const nextTitle = record.revisedTitle || ins.title;
-            const nextConclusion = record.revisedConclusion || ins.conclusion;
-            const nextConfidence = record.revisedConfidence || ins.confidence;
+            const prevMinor = Number((ins.version ?? "1.0").split(".")[1] ?? "0");
+            const nextVersion = `1.${prevMinor + 1}`;
             const nextStatus: InsightStatus =
               record.verdict === "supported"
                 ? "accepted"
@@ -525,15 +641,12 @@ export function AnvayApp() {
                   : record.verdict === "rejected"
                     ? "rejected"
                     : "pending";
-            if (nextTitle !== ins.title) changedFields.push("title");
-            if (nextConclusion !== ins.conclusion) changedFields.push("conclusion");
-            if (nextConfidence !== ins.confidence) changedFields.push("confidence");
-            if (nextStatus !== ins.status) changedFields.push("status");
             return {
               ...ins,
-              title: nextTitle,
-              conclusion: nextConclusion,
-              confidence: nextConfidence,
+              version: nextVersion,
+              title: record.revisedTitle || ins.title,
+              conclusion: record.revisedConclusion || ins.conclusion,
+              confidence: record.revisedConfidence || ins.confidence,
               status: nextStatus,
               supportingEvidenceIds:
                 record.supportingEvidenceIds.length > 0
@@ -552,9 +665,10 @@ export function AnvayApp() {
                   previousConfidence: ins.confidence,
                   previousStatus: ins.status,
                   verdict: record.verdict,
+                  challengeMode: record.challengeMode,
                   reason: record.challengeReason,
-                  changedFields:
-                    changedFields.length > 0 ? changedFields : ["verdict_logged"],
+                  changedFields: record.whatChanged,
+                  explanation: record.rationale,
                 },
               ],
             };
@@ -562,9 +676,7 @@ export function AnvayApp() {
         }));
         showToast(`Courtroom verdict: ${record.verdict.replace("_", " ")}.`);
       } catch (err) {
-        setCourtroomError(
-          err instanceof Error ? err.message : "Network error in courtroom."
-        );
+        setCourtroomError(err instanceof Error ? err.message : "Network error in courtroom.");
       } finally {
         setIsVerifyingClaim(false);
       }
@@ -572,7 +684,7 @@ export function AnvayApp() {
   };
 
   const handleAsk = async (question: string) => {
-    runWithConsent("Ask ANVAY Grounded Conversation", async () => {
+    runWithConsent("Ask ANVAY Conversation", async () => {
       setIsAsking(true);
       setAskError(null);
       const userMsg: ChatMessage = {
@@ -581,10 +693,7 @@ export function AnvayApp() {
         content: question,
         timestamp: new Date().toISOString(),
       };
-      setState((prev) => ({
-        ...prev,
-        chatMessages: [...prev.chatMessages, userMsg],
-      }));
+      setState((prev) => ({ ...prev, chatMessages: [...prev.chatMessages, userMsg] }));
       try {
         const res = await fetch("/api/ask", {
           method: "POST",
@@ -629,7 +738,7 @@ export function AnvayApp() {
           chatMessages: [...prev.chatMessages, assistantMsg],
         }));
       } catch (err) {
-        setAskError(err instanceof Error ? err.message : "Network error in Ask ANVAY.");
+        setAskError(err instanceof Error ? err.message : "Network error.");
       } finally {
         setIsAsking(false);
       }
@@ -652,6 +761,8 @@ export function AnvayApp() {
           }),
         });
         const data = (await res.json()) as {
+          priorities?: StrategicPriority[];
+          quarters?: QuarterMilestone[];
           plans?: ActionPlanItem[];
           error?: string;
         };
@@ -659,14 +770,28 @@ export function AnvayApp() {
           setPlanError(data.error ?? "Plan generation failed.");
           return;
         }
-        setState((prev) => ({ ...prev, plans: data.plans ?? [] }));
-        showToast(`Generated ${(data.plans ?? []).length} grounded action plan(s).`);
+        setState((prev) => ({
+          ...prev,
+          strategicPriorities: data.priorities ?? [],
+          quarterMilestones: data.quarters ?? [],
+          plans: data.plans ?? [],
+        }));
+        showToast("Generated strategic priorities and Q1–Q4 roadmap.");
       } catch (err) {
-        setPlanError(err instanceof Error ? err.message : "Network error generating plan.");
+        setPlanError(err instanceof Error ? err.message : "Network error.");
       } finally {
         setIsPlanning(false);
       }
     });
+  };
+
+  const handleUpdatePriorityStatus = (id: string, status: PriorityStatus) => {
+    setState((prev) => ({
+      ...prev,
+      strategicPriorities: prev.strategicPriorities.map((p) =>
+        p.id === id ? { ...p, status } : p
+      ),
+    }));
   };
 
   const handleToggleAction = (planId: string, actionId: string) => {
@@ -685,6 +810,44 @@ export function AnvayApp() {
     }));
   };
 
+  const handleAddAction = (planId: string, title: string, weekLabel: string, cadence: string) => {
+    setState((prev) => ({
+      ...prev,
+      plans: prev.plans.map((p) =>
+        p.id !== planId
+          ? p
+          : {
+              ...p,
+              weeklyActions: [
+                ...p.weeklyActions,
+                {
+                  id: `ACT-C-${Date.now().toString(36).toUpperCase()}`,
+                  title,
+                  weekLabel,
+                  cadence,
+                  completed: false,
+                },
+              ],
+            }
+      ),
+    }));
+  };
+
+  const handleDeleteAction = (planId: string, actionId: string) => {
+    setState((prev) => ({
+      ...prev,
+      plans: prev.plans.map((p) =>
+        p.id !== planId
+          ? p
+          : { ...p, weeklyActions: p.weeklyActions.filter((a) => a.id !== actionId) }
+      ),
+    }));
+  };
+
+  const handleDeletePlan = (planId: string) => {
+    setState((prev) => ({ ...prev, plans: prev.plans.filter((p) => p.id !== planId) }));
+  };
+
   const handleUpdatePlanGoal = (planId: string, newGoal: string) => {
     setState((prev) => ({
       ...prev,
@@ -692,10 +855,7 @@ export function AnvayApp() {
     }));
   };
 
-  const handleExploreAlternateFutures = async (
-    selectedHabits: string[],
-    constraints?: string
-  ) => {
+  const handleExploreAlternateFutures = async (selectedHabits: string[], constraints?: string) => {
     runWithConsent("Alternate Futures Scenario Exploration", async () => {
       setIsSimulating(true);
       setScenarioError(null);
@@ -720,11 +880,9 @@ export function AnvayApp() {
           return;
         }
         setState((prev) => ({ ...prev, scenarios: data.scenarios ?? [] }));
-        showToast("Generated hypothetical alternate future scenarios.");
+        showToast("Generated hypothetical scenarios.");
       } catch (err) {
-        setScenarioError(
-          err instanceof Error ? err.message : "Network error exploring scenarios."
-        );
+        setScenarioError(err instanceof Error ? err.message : "Network error.");
       } finally {
         setIsSimulating(false);
       }
@@ -735,31 +893,35 @@ export function AnvayApp() {
     approvedEvidenceIds: string[];
     tone: "editorial" | "concise" | "reflective";
   }) => {
-    runWithConsent("Privacy-Safe Public Story Generation", async () => {
+    runWithConsent("Privacy-Safe Story Studio Generation", async () => {
       setIsGeneratingStory(true);
       setStoryError(null);
       try {
-        // Defense in depth: omit private records on the client before transmission AND
-        // re-enforce the Privacy Firewall authoritatively on the server before calling Gemini.
-        const publicOnlyEvidence = state.evidence.filter((e) => !e.isPrivate);
-        const privateBlockedLocally = state.evidence.length - publicOnlyEvidence.length;
-        const publicIdSet = new Set(
+        // Defense in depth: omit BOTH private and sensitive records before calling /api/story
+        const publicOnlyEvidence = state.evidence.filter(
+          (e) => getPrivacyLevel(e) === "public"
+        );
+        const privateBlockedLocally = state.evidence.filter(
+          (e) => getPrivacyLevel(e) === "private"
+        ).length;
+        const sensitiveBlockedLocally = state.evidence.filter(
+          (e) => getPrivacyLevel(e) === "sensitive"
+        ).length;
+
+        const approvedSet = new Set(
           publicOnlyEvidence
             .filter((e) => params.approvedEvidenceIds.includes(e.id))
             .map((e) => e.id)
         );
         const safeInsights = state.insights.filter((ins) => {
-          const refs = [
-            ...ins.supportingEvidenceIds,
-            ...ins.contradictoryEvidenceIds,
-          ];
-          return refs.length > 0 && refs.every((id) => publicIdSet.has(id));
+          const refs = [...ins.supportingEvidenceIds, ...ins.contradictoryEvidenceIds];
+          return refs.length > 0 && refs.every((id) => approvedSet.has(id));
         });
         const safeInsightIds = new Set(safeInsights.map((i) => i.id));
         const safePlans = state.plans.filter(
           (p) =>
             p.evidenceIds.length > 0 &&
-            p.evidenceIds.every((id) => publicIdSet.has(id)) &&
+            p.evidenceIds.every((id) => approvedSet.has(id)) &&
             p.insightIds.every((id) => safeInsightIds.has(id))
         );
 
@@ -783,12 +945,15 @@ export function AnvayApp() {
           setStoryError(data.error ?? "Story generation failed.");
           return;
         }
-        const mergedStory: PublicStory = {
+        const merged: PublicStory = {
           ...data.story,
           firewallReport: {
             ...data.story.firewallReport,
             privateEvidenceBlocked:
               data.story.firewallReport.privateEvidenceBlocked + privateBlockedLocally,
+            sensitiveEvidenceBlocked:
+              (data.story.firewallReport.sensitiveEvidenceBlocked ?? 0) +
+              sensitiveBlockedLocally,
             insightsBlocked:
               data.story.firewallReport.insightsBlocked +
               (state.insights.length - safeInsights.length),
@@ -797,10 +962,10 @@ export function AnvayApp() {
               (state.plans.length - safePlans.length),
           },
         };
-        setState((prev) => ({ ...prev, story: mergedStory }));
-        showToast("Generated privacy-safe year-in-review story.");
+        setState((prev) => ({ ...prev, story: merged }));
+        showToast("Generated privacy-safe Life Wrapped slides.");
       } catch (err) {
-        setStoryError(err instanceof Error ? err.message : "Network error generating story.");
+        setStoryError(err instanceof Error ? err.message : "Network error.");
       } finally {
         setIsGeneratingStory(false);
       }
@@ -822,20 +987,46 @@ export function AnvayApp() {
     });
   };
 
-  const renderNavContent = () => (
+  const renderSidebarContent = () => (
     <div className="flex h-full flex-col justify-between p-4">
-      <div className="space-y-6">
-        <div className="flex items-center gap-2.5 px-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 shadow-lg shadow-violet-950/60">
-            <Sparkles className="h-5 w-5 text-white" aria-hidden="true" />
+      <div className="space-y-5">
+        <div className="flex items-center justify-between px-2">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="flex h-8 w-8 items-center justify-center rounded-lg"
+              style={{ backgroundColor: "rgba(150, 223, 193, 0.16)", color: "#a7e5cb" }}
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="font-editorial text-lg font-semibold leading-none tracking-wide text-[#f7f4ec]">
+                ANVAY
+              </p>
+              <p className="mt-0.5 text-[10px] text-[#9ab3a8]">
+                Your Year, Reconsidered
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="text-sm font-bold tracking-wide text-slate-50">ANVAY</p>
-            <p className="text-[11px] text-slate-400">Your Year, Reconsidered</p>
-          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setState((prev) => ({
+                ...prev,
+                theme: prev.theme === "light" ? "dark" : "light",
+              }))
+            }
+            aria-label={`Switch to ${state.theme === "light" ? "dark" : "light"} mode`}
+            className="rounded-lg p-1.5 text-[#b6c7bf] hover:bg-white/10 hover:text-white"
+          >
+            {state.theme === "light" ? (
+              <Moon className="h-4 w-4" />
+            ) : (
+              <Sun className="h-4 w-4" />
+            )}
+          </button>
         </div>
 
-        <nav aria-label="Main workspace navigation" className="space-y-1">
+        <nav aria-label="Main workspace navigation" className="space-y-0.5">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeNav === id;
             return (
@@ -847,42 +1038,50 @@ export function AnvayApp() {
                   setMobileMenuOpen(false);
                 }}
                 aria-current={active ? "page" : undefined}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-violet-600/20 text-violet-100 border border-violet-500/35"
-                    : "text-slate-400 border border-transparent hover:bg-[#131d36] hover:text-slate-100"
-                }`}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors"
+                style={{
+                  backgroundColor: active
+                    ? "var(--bg-sidebar-active)"
+                    : "transparent",
+                  color: active
+                    ? "var(--text-sidebar-active)"
+                    : "var(--text-sidebar)",
+                }}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
+                <Icon className="h-4 w-4 shrink-0 opacity-90" aria-hidden="true" />
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
         </nav>
       </div>
 
-      <div className="space-y-3 border-t border-[#1f2b48] pt-4 text-xs">
-        <div className="rounded-xl border border-[#1f2b48] bg-[#0e1527] p-3 space-y-1.5">
-          <p className="flex items-center gap-1.5 font-medium text-slate-200">
-            {geminiStatus?.configured ? (
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <Lock className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-            )}
-            {geminiStatus?.configured ? "Gemini Server Ready" : "API Key Missing"}
-          </p>
-          <p className="truncate font-mono text-[10px] text-slate-400">
-            {geminiStatus?.model ?? "checking…"}
-          </p>
-        </div>
-
+      <div className="space-y-2.5 border-t border-white/10 pt-3 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveNav("story");
+            setMobileMenuOpen(false);
+          }}
+          className="flex w-full items-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-left text-[#c8d6cf] hover:bg-white/10"
+        >
+          <ShieldCheck className="h-4 w-4 shrink-0 text-[#86d4b5]" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold text-[#f7f4ec]">
+              Privacy Firewall
+            </p>
+            <p className="truncate text-[10px] text-[#9ab3a8]">
+              {stats.privateCount} private · {stats.sensitiveCount} sensitive
+            </p>
+          </div>
+        </button>
         <button
           type="button"
           onClick={handleClearAll}
-          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20"
+          className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-500/15 px-3 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          Clear All Data
+          Clear Data
         </button>
       </div>
     </div>
@@ -892,57 +1091,66 @@ export function AnvayApp() {
     <div className="flex min-h-screen flex-col lg:flex-row">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-violet-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#1f5c45] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
       >
         Skip to main content
       </a>
 
-      {/* Desktop Sidebar */}
-      <aside className="no-print hidden w-64 shrink-0 border-r border-[#1f2b48] bg-[#0b1120]/95 lg:block lg:sticky lg:top-0 lg:h-screen">
-        {renderNavContent()}
+      {/* Forest Emerald Desktop Sidebar */}
+      <aside
+        className="no-print hidden w-60 shrink-0 lg:sticky lg:top-0 lg:block lg:h-screen"
+        style={{ backgroundColor: "var(--bg-sidebar)" }}
+      >
+        {renderSidebarContent()}
       </aside>
 
       {/* Mobile Header */}
-      <header className="no-print flex items-center justify-between border-b border-[#1f2b48] bg-[#0b1120] px-4 py-3 lg:hidden">
+      <header
+        className="no-print flex items-center justify-between px-4 py-3 text-[#f7f4ec] lg:hidden"
+        style={{ backgroundColor: "var(--bg-sidebar)" }}
+      >
         <div className="flex items-center gap-2">
-          <Sparkles className="h-5 w-5 text-violet-400" aria-hidden="true" />
-          <span className="font-bold tracking-wide text-slate-50">ANVAY</span>
+          <Sparkles className="h-4 w-4 text-[#a7e5cb]" aria-hidden="true" />
+          <span className="font-editorial text-lg font-semibold">ANVAY</span>
         </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen((v) => !v)}
-          className="rounded-lg border border-[#2d3d64] p-1.5 text-slate-200"
-          aria-label={mobileMenuOpen ? "Close menu" : "Open navigation menu"}
+          className="rounded-lg bg-white/10 p-1.5"
+          aria-label="Toggle navigation menu"
         >
           {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </header>
 
-      {/* Mobile Nav Drawer */}
       {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-40 bg-black/70 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
+        <div
+          className="no-print fixed inset-0 z-40 bg-black/50 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
           <div
-            className="h-full w-64 border-r border-[#1f2b48] bg-[#0b1120]"
+            className="h-full w-60"
+            style={{ backgroundColor: "var(--bg-sidebar)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            {renderNavContent()}
+            {renderSidebarContent()}
           </div>
         </div>
       )}
 
-      {/* Main Content */}
-      <main id="main-content" className="flex-1 px-4 py-6 sm:px-8 sm:py-8 lg:max-w-7xl lg:mx-auto w-full">
+      {/* Main Content Canvas */}
+      <main
+        id="main-content"
+        className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-8 sm:py-8"
+      >
         {toast && (
           <div
             role="status"
             aria-live="polite"
-            className={`no-print fixed bottom-5 right-5 z-40 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
-              toast.kind === "success"
-                ? "border-emerald-500/40 bg-[#0d1f1d] text-emerald-200"
-                : "border-sky-500/40 bg-[#0e1929] text-sky-200"
-            }`}
+            className="no-print fixed bottom-5 right-5 z-40 rounded-full px-4 py-2 text-xs font-medium text-white shadow-xl"
+            style={{ backgroundColor: "var(--bg-sidebar)" }}
           >
-            {toast.text}
+            {toast}
           </div>
         )}
 
@@ -952,7 +1160,9 @@ export function AnvayApp() {
             stats={stats}
             insights={state.insights}
             intentions={state.intentions}
-            missingQuestions={state.missingQuestions}
+            turningPoints={state.turningPoints}
+            blindSpots={state.blindSpots}
+            strategicPriorities={state.strategicPriorities}
             analysisSummary={state.analysisSummary}
             geminiStatus={geminiStatus}
             isVerifyingModel={isVerifyingModel}
@@ -964,7 +1174,6 @@ export function AnvayApp() {
             onRunAnalysis={handleRunAnalysis}
             onUpdateInsightStatus={handleUpdateInsightStatus}
             onInspectEvidence={setInspectedEvidenceId}
-            onAnswerMissingQuestion={handleAnswerMissingQuestion}
             onNavigate={setActiveNav}
             onChallengeInsight={(id) => {
               setSelectedCourtroomId(id);
@@ -982,6 +1191,7 @@ export function AnvayApp() {
             lastReports={lastReports}
             uploadError={uploadError}
             onIngest={handleIngest}
+            onAddManualEvidence={handleAddManualEvidence}
             onUpdateEvidence={handleUpdateEvidence}
             onDeleteEvidence={handleDeleteEvidence}
             onBulkPrivacy={handleBulkPrivacy}
@@ -989,11 +1199,18 @@ export function AnvayApp() {
           />
         )}
 
-        {activeNav === "timeline" && (
-          <TimelineSection
+        {activeNav === "fingerprint" && (
+          <LifeFingerprintSection
             evidence={state.evidence}
             stats={stats}
-            insights={state.insights}
+            onInspectEvidence={setInspectedEvidenceId}
+          />
+        )}
+
+        {activeNav === "turning-points" && (
+          <TurningPointsSection
+            turningPoints={state.turningPoints}
+            connections={state.butterflyConnections}
             onInspectEvidence={setInspectedEvidenceId}
           />
         )}
@@ -1013,6 +1230,23 @@ export function AnvayApp() {
           />
         )}
 
+        {activeNav === "blind-spots" && (
+          <BlindSpotsSection
+            blindSpots={state.blindSpots}
+            stats={stats}
+            onAnswerBlindSpot={handleAnswerBlindSpot}
+            onInspectEvidence={setInspectedEvidenceId}
+          />
+        )}
+
+        {activeNav === "butterfly" && (
+          <ButterflyEffectSection
+            turningPoints={state.turningPoints}
+            connections={state.butterflyConnections}
+            onInspectEvidence={setInspectedEvidenceId}
+          />
+        )}
+
         {activeNav === "ask" && (
           <AskSection
             evidence={state.evidence}
@@ -1028,6 +1262,8 @@ export function AnvayApp() {
           <FutureSection
             evidence={state.evidence}
             insights={state.insights}
+            priorities={state.strategicPriorities}
+            quarters={state.quarterMilestones}
             plans={state.plans}
             scenarios={state.scenarios}
             isPlanning={isPlanning}
@@ -1035,7 +1271,11 @@ export function AnvayApp() {
             planError={planError}
             scenarioError={scenarioError}
             onGeneratePlans={handleGeneratePlans}
+            onUpdatePriorityStatus={handleUpdatePriorityStatus}
             onToggleAction={handleToggleAction}
+            onAddAction={handleAddAction}
+            onDeleteAction={handleDeleteAction}
+            onDeletePlan={handleDeletePlan}
             onUpdatePlanGoal={handleUpdatePlanGoal}
             onExploreAlternateFutures={handleExploreAlternateFutures}
             onInspectEvidence={setInspectedEvidenceId}
@@ -1060,6 +1300,7 @@ export function AnvayApp() {
       <ConsentModal
         open={consentModalOpen}
         pendingActionLabel={pendingActionLabel}
+        sensitiveCount={stats.sensitiveCount}
         onConfirm={handleConfirmConsent}
         onCancel={() => {
           pendingActionRef.current = null;

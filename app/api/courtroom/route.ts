@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { selectRelevantEvidence } from "@/lib/context-selector";
 import {
   stableHash,
   validateEvidenceReferences,
@@ -10,29 +11,38 @@ import {
 } from "@/lib/schemas";
 import {
   PROMPT_INJECTION_DEFENSE,
+  checkJsonBodySize,
   checkRateLimit,
   safeErrorResponse,
   wrapUntrustedData,
 } from "@/lib/security";
 import type { CourtroomRecord } from "@/lib/types";
 
+const MODE_LABELS: Record<string, string> = {
+  disagree: "User disagrees with the claim",
+  context: "User is providing additional context",
+  counter_evidence: "User is submitting counter-evidence",
+  alternative: "User is requesting an alternative interpretation",
+  reconsider: "User is asking for a full reconsideration",
+};
+
 const COURTROOM_SYSTEM_PROMPT = `
 ${PROMPT_INJECTION_DEFENSE}
 
 You are ANVAY's AI Courtroom — an independent, skeptical verification reviewer.
-You are NOT defending the original insight. Your job is to examine:
-1. The original claim (title, conclusion, confidence, cited IDs)
-2. Supporting evidence excerpts
-3. Contradictory evidence excerpts
-4. The user's challenge reason and any additional evidence text they supplied
+Your role is NOT to defend the original claim. Carefully re-evaluate the claim using:
+- Original claim (title, conclusion, confidence, citations)
+- Supporting & contradictory evidence excerpts
+- Challenge mode & user's reason
+- Any newly provided context or counter-evidence
 
 Return an honest verdict:
-- "supported": the original claim withstands scrutiny with solid evidence.
-- "revised": the claim is directionally supported but overstated, imprecise, or needs adjustment (provide revisedTitle, revisedConclusion, revisedConfidence).
-- "rejected": the claim is contradicted or invalidated by stronger evidence.
-- "insufficient_evidence": neither confirmation nor refutation is adequately supported by the record.
+- "supported": withstands scrutiny with strong evidence.
+- "revised": directionally valid but needs nuancing, narrowing, or confidence update (always provide revisedTitle, revisedConclusion, revisedConfidence).
+- "rejected": invalidated by contradictory evidence.
+- "insufficient_evidence": evidence does not support confirming or refuting.
 
-List concrete changes in whatChanged. Cite ONLY exact evidence IDs present in the ledger.
+Clearly list what changed and why in whatChanged. Cite ONLY exact evidence IDs present in the ledger.
 `.trim();
 
 export async function POST(request: Request) {
@@ -42,6 +52,15 @@ export async function POST(request: Request) {
       status: 429,
       code: "RATE_LIMITED",
       message: `Too many requests. Retry in ${rl.retryAfterSeconds}s.`,
+    });
+  }
+
+  const sizeCheck = checkJsonBodySize(request);
+  if (!sizeCheck.ok) {
+    return safeErrorResponse({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the 1.5 MB limit.",
     });
   }
 
@@ -68,12 +87,24 @@ export async function POST(request: Request) {
   const {
     insight,
     evidence,
+    challengeMode = "reconsider",
     challengeReason,
     additionalEvidenceText,
   } = parsed.data;
   const validIdSet = new Set(evidence.map((e) => e.id));
 
-  const compactLedger = evidence.map((e) => ({
+  // Always keep cited IDs plus top relevant evidence so Courtroom stays fast and focused
+  const { selected } = selectRelevantEvidence({
+    evidence,
+    query: `${insight.title} ${insight.conclusion} ${challengeReason} ${additionalEvidenceText ?? ""}`,
+    alwaysIncludeIds: [
+      ...insight.supportingEvidenceIds,
+      ...insight.contradictoryEvidenceIds,
+    ],
+    maxRecords: 40,
+  });
+
+  const compactLedger = selected.map((e) => ({
     id: e.id,
     date: e.date,
     category: e.category,
@@ -83,6 +114,7 @@ export async function POST(request: Request) {
   }));
 
   const prompt = [
+    `Challenge Mode: ${MODE_LABELS[challengeMode] ?? challengeMode}`,
     `Original Insight Under Cross-Examination:`,
     wrapUntrustedData("original_insight", JSON.stringify(insight, null, 2)),
     `\nUser Challenge Reason:`,
@@ -105,24 +137,26 @@ export async function POST(request: Request) {
 
     const sup = validateEvidenceReferences(data.supportingEvidenceIds, validIdSet);
     const con = validateEvidenceReferences(data.contradictoryEvidenceIds, validIdSet);
-    const rejectedCitationIds = [...sup.rejected, ...con.rejected];
 
     const record: CourtroomRecord = {
       id: `CRT-${stableHash(`${insight.id}|${Date.now()}`).toUpperCase()}`,
       insightId: insight.id,
       timestamp: new Date().toISOString(),
+      challengeMode,
       challengeReason,
       ...(additionalEvidenceText?.trim()
         ? { additionalEvidenceText: additionalEvidenceText.trim() }
         : {}),
       verdict: data.verdict,
       rationale: data.rationale,
+      originalTitle: insight.title,
+      originalConclusion: insight.conclusion,
       revisedTitle: data.revisedTitle,
       revisedConclusion: data.revisedConclusion,
       revisedConfidence: data.revisedConfidence,
       supportingEvidenceIds: sup.valid,
       contradictoryEvidenceIds: con.valid,
-      rejectedCitationIds,
+      rejectedCitationIds: [...sup.rejected, ...con.rejected],
       whatChanged: data.whatChanged,
     };
 

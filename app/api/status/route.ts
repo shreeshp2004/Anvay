@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import {
-  GeminiServiceError,
   getGeminiModelName,
   isGeminiConfigured,
   listAvailableGeminiModels,
+  normalizeGeminiError,
 } from "@/lib/gemini";
 
 export async function GET(request: Request) {
@@ -44,13 +44,16 @@ export async function GET(request: Request) {
         : `Connected to Gemini API, but "${model}" was not in the first ${availableModels.length} returned models. You can update GEMINI_MODEL in .env.local.`,
     });
   } catch (err) {
-    const message =
-      err instanceof GeminiServiceError
-        ? err.message
-        : "Unable to verify Gemini model availability right now.";
+    const normalized = normalizeGeminiError(err);
     return NextResponse.json(
-      { configured: true, model, modelAvailable: false, error: message },
-      { status: err instanceof GeminiServiceError ? err.status : 502 }
+      {
+        configured: true,
+        model,
+        modelAvailable: false,
+        error: normalized.message,
+        code: normalized.code,
+      },
+      { status: normalized.status }
     );
   }
 }

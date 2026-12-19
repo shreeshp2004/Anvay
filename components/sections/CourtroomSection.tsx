@@ -5,11 +5,11 @@ import {
   CheckCircle2,
   Gavel,
   History,
-  Scale,
   Send,
   XCircle,
 } from "lucide-react";
 import type {
+  ChallengeMode,
   CourtroomRecord,
   Evidence,
   Insight,
@@ -24,6 +24,34 @@ import {
   StatusBadge,
   VerdictBadge,
 } from "@/components/ui/Badges";
+
+const CHALLENGE_MODES: Array<{ id: ChallengeMode; label: string; placeholder: string }> = [
+  {
+    id: "disagree",
+    label: "Disagree",
+    placeholder: "Explain why you disagree with this conclusion…",
+  },
+  {
+    id: "context",
+    label: "Add Context",
+    placeholder: "Share missing context that changes how these records should be read…",
+  },
+  {
+    id: "counter_evidence",
+    label: "Add Counter-Evidence",
+    placeholder: "Summarize the counter-evidence and attach details below…",
+  },
+  {
+    id: "alternative",
+    label: "Request Alternative",
+    placeholder: "Ask Gemini to propose a competing interpretation of the same evidence…",
+  },
+  {
+    id: "reconsider",
+    label: "Reconsider",
+    placeholder: "Ask for a full independent re-evaluation of this claim…",
+  },
+];
 
 export function CourtroomSection({
   insights,
@@ -46,6 +74,7 @@ export function CourtroomSection({
   onSelectInsight: (id: string) => void;
   onSubmitChallenge: (payload: {
     insight: Insight;
+    challengeMode: ChallengeMode;
     challengeReason: string;
     additionalEvidenceText: string;
     additionalEvidenceDate: string | null;
@@ -56,20 +85,25 @@ export function CourtroomSection({
   const activeInsight =
     insights.find((i) => i.id === selectedInsightId) ?? insights[0] ?? null;
 
+  const [mode, setMode] = useState<ChallengeMode>("disagree");
   const [challengeReason, setChallengeReason] = useState("");
   const [additionalText, setAdditionalText] = useState("");
   const [additionalDate, setAdditionalDate] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
 
   if (insights.length === 0) {
     return (
       <div className="space-y-4">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-50">
+        <h1
+          className="font-editorial text-3xl font-semibold"
+          style={{ color: "var(--text-primary)" }}
+        >
           AI Courtroom
         </h1>
         <EmptyState
           icon={<Gavel className="h-6 w-6" aria-hidden="true" />}
-          title="No insights to cross-examine yet"
-          description="Run Gemini Analysis in Overview first to generate evidence-backed insights you can challenge, verify, revise, or reject."
+          title="No claims in session yet"
+          description="Run Gemini Analysis on Overview first so ANVAY generates evidence-backed claims you can cross-examine here."
         />
       </div>
     );
@@ -79,12 +113,15 @@ export function CourtroomSection({
   const historyForActive = activeInsight
     ? courtroomRecords.filter((r) => r.insightId === activeInsight.id)
     : [];
+  const activeModeMeta =
+    CHALLENGE_MODES.find((m) => m.id === mode) ?? CHALLENGE_MODES[0];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeInsight || challengeReason.trim().length < 5) return;
     await onSubmitChallenge({
       insight: activeInsight,
+      challengeMode: mode,
       challengeReason: challengeReason.trim(),
       additionalEvidenceText: additionalText.trim(),
       additionalEvidenceDate: additionalDate || null,
@@ -95,327 +132,405 @@ export function CourtroomSection({
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-50">
-          AI Courtroom
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Challenge any insight with a reason or new evidence. ANVAY runs a separate skeptical Gemini verification pass and logs every verdict and revision.
-        </p>
+    <div className="animate-fade-up space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1
+            className="font-editorial flex items-center gap-2.5 text-3xl font-semibold tracking-tight sm:text-4xl"
+            style={{ color: "var(--text-primary)" }}
+          >
+            <Gavel className="h-7 w-7" style={{ color: "var(--accent-emerald)" }} />
+            AI Courtroom
+          </h1>
+          <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
+            Challenge, verify, and refine ANVAY&apos;s conclusions with real evidence.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowHistory((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-medium"
+          style={{
+            borderColor: "var(--border-strong)",
+            backgroundColor: "var(--bg-card)",
+            color: "var(--text-primary)",
+          }}
+        >
+          <History className="h-3.5 w-3.5" aria-hidden="true" />
+          Revision History ({historyForActive.length})
+        </button>
       </div>
 
       {error && <AlertBanner variant="error" title="Courtroom Error" message={error} />}
 
-      <div className="grid gap-5 lg:grid-cols-12">
-        {/* Insight Selector List */}
-        <aside className="space-y-2.5 lg:col-span-4" aria-label="Insights list">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Select Insight ({insights.length})
-          </p>
-          <div className="space-y-2">
-            {insights.map((ins) => {
-              const selected = activeInsight?.id === ins.id;
-              const verdictCount = courtroomRecords.filter(
-                (r) => r.insightId === ins.id
-              ).length;
-              return (
+      {/* Horizontal compact claim selector pills when multiple insights exist */}
+      <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Select claim to review">
+        {insights.map((ins) => {
+          const selected = activeInsight?.id === ins.id;
+          return (
+            <button
+              key={ins.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => onSelectInsight(ins.id)}
+              className="shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors"
+              style={
+                selected
+                  ? {
+                      backgroundColor: "var(--accent-emerald)",
+                      color: "#fff",
+                      borderColor: "var(--accent-emerald)",
+                    }
+                  : {
+                      backgroundColor: "var(--bg-card)",
+                      color: "var(--text-secondary)",
+                      borderColor: "var(--border-subtle)",
+                    }
+              }
+            >
+              {ins.title.length > 36 ? `${ins.title.slice(0, 35)}…` : ins.title}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeInsight && (
+        <section className="editorial-card rounded-3xl p-6 sm:p-7 space-y-6">
+          {/* Claim header */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="rounded-md px-2.5 py-1 font-mono text-xs font-semibold"
+                style={{
+                  backgroundColor: "var(--accent-amber-soft)",
+                  color: "var(--accent-amber-text)",
+                }}
+              >
+                Claim v{activeInsight.version ?? "1.0"}
+              </span>
+              <StatusBadge status={activeInsight.status} />
+            </div>
+            <div className="flex items-center gap-2">
+              <ConfidenceBadge confidence={activeInsight.confidence} />
+              <button
+                type="button"
+                onClick={() => onUpdateInsightStatus(activeInsight.id, "accepted")}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--accent-emerald-soft)",
+                  color: "var(--accent-emerald-text)",
+                }}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" /> Accept
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateInsightStatus(activeInsight.id, "rejected")}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
+                style={{
+                  backgroundColor: "var(--accent-rose-soft)",
+                  color: "var(--accent-rose-text)",
+                }}
+              >
+                <XCircle className="h-3.5 w-3.5" /> Reject
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <h2
+              className="font-editorial text-2xl font-semibold leading-snug sm:text-3xl"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {activeInsight.title}
+            </h2>
+            <p
+              className="mt-2 text-base leading-relaxed"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              {activeInsight.conclusion}
+            </p>
+          </div>
+
+          {/* Supporting vs Contradictory side-by-side panels matching mockup */}
+          <div className="grid gap-4 md:grid-cols-2">
+            <div
+              className="rounded-2xl border p-4 space-y-2.5"
+              style={{
+                backgroundColor: "var(--accent-emerald-soft)",
+                borderColor: "color-mix(in srgb, var(--accent-emerald) 22%, transparent)",
+              }}
+            >
+              <p
+                className="text-xs font-semibold uppercase tracking-wider"
+                style={{ color: "var(--accent-emerald-text)" }}
+              >
+                Supporting Evidence ({activeInsight.supportingEvidenceIds.length})
+              </p>
+              <ul className="space-y-2 text-xs">
+                {activeInsight.supportingEvidenceIds.map((id) => {
+                  const rec = evidenceById.get(id);
+                  return (
+                    <li key={id} className="space-y-1">
+                      <CitationChip id={id} tone="support" onClick={onInspectEvidence} />
+                      {rec && (
+                        <p className="leading-relaxed" style={{ color: "var(--text-primary)" }}>
+                          {rec.date ? `[${rec.date}] ` : ""}
+                          {rec.excerpt}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            <div
+              className="rounded-2xl border p-4 space-y-2.5"
+              style={{
+                backgroundColor: "var(--accent-rose-soft)",
+                borderColor: "color-mix(in srgb, var(--accent-rose) 22%, transparent)",
+              }}
+            >
+              <p
+                className="text-xs font-semibold uppercase tracking-wider"
+                style={{ color: "var(--accent-rose-text)" }}
+              >
+                Contradictory Evidence ({activeInsight.contradictoryEvidenceIds.length})
+              </p>
+              {activeInsight.contradictoryEvidenceIds.length === 0 ? (
+                <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                  No contradictory records currently attached. Add counter-evidence below if you know of conflicting context.
+                </p>
+              ) : (
+                <ul className="space-y-2 text-xs">
+                  {activeInsight.contradictoryEvidenceIds.map((id) => {
+                    const rec = evidenceById.get(id);
+                    return (
+                      <li key={id} className="space-y-1">
+                        <CitationChip id={id} tone="contra" onClick={onInspectEvidence} />
+                        {rec && (
+                          <p className="leading-relaxed" style={{ color: "var(--text-primary)" }}>
+                            {rec.date ? `[${rec.date}] ` : ""}
+                            {rec.excerpt}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Alternative Interpretations & Limitations */}
+          <div className="grid gap-4 text-xs md:grid-cols-2">
+            <div
+              className="rounded-xl border p-3.5"
+              style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas-elevated)" }}
+            >
+              <p className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                Alternative Interpretations
+              </p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4" style={{ color: "var(--text-secondary)" }}>
+                {activeInsight.alternativeExplanations.map((alt, idx) => (
+                  <li key={idx}>{alt}</li>
+                ))}
+              </ul>
+            </div>
+            <div
+              className="rounded-xl border p-3.5"
+              style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas-elevated)" }}
+            >
+              <p className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                Evidence Limitations
+              </p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4" style={{ color: "var(--text-secondary)" }}>
+                {activeInsight.limitations.map((lim, idx) => (
+                  <li key={idx}>{lim}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          {/* 5 Challenge Mode Pills + Inline Input matching mockup */}
+          {isVerifying ? (
+            <LoadingPanel label="Re-evaluating claim with your challenge in AI Courtroom…" />
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-3 border-t pt-5" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="flex flex-wrap gap-2">
+                {CHALLENGE_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMode(m.id)}
+                    className="rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors"
+                    style={
+                      mode === m.id
+                        ? {
+                            backgroundColor: "var(--accent-emerald)",
+                            color: "#fff",
+                            borderColor: "var(--accent-emerald)",
+                          }
+                        : {
+                            backgroundColor: "var(--bg-canvas-elevated)",
+                            color: "var(--text-primary)",
+                            borderColor: "var(--border-subtle)",
+                          }
+                    }
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {(mode === "counter_evidence" || mode === "context") && (
+                <div className="grid gap-2.5 sm:grid-cols-4">
+                  <textarea
+                    rows={2}
+                    value={additionalText}
+                    onChange={(e) => setAdditionalText(e.target.value)}
+                    placeholder="Optional additional evidence or context (saved as Private record in Evidence Vault)…"
+                    aria-label="Additional evidence text"
+                    className="rounded-xl border p-2.5 text-xs sm:col-span-3"
+                    style={{
+                      backgroundColor: "var(--bg-canvas-elevated)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                  <input
+                    type="date"
+                    value={additionalDate}
+                    onChange={(e) => setAdditionalDate(e.target.value)}
+                    aria-label="Optional date"
+                    className="rounded-xl border px-3 py-2 text-xs"
+                    style={{
+                      backgroundColor: "var(--bg-canvas-elevated)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  id="challenge-reason"
+                  type="text"
+                  required
+                  minLength={5}
+                  value={challengeReason}
+                  onChange={(e) => setChallengeReason(e.target.value)}
+                  placeholder={activeModeMeta.placeholder}
+                  aria-label="Challenge reason"
+                  className="flex-1 rounded-xl border px-4 py-3 text-sm"
+                  style={{
+                    backgroundColor: "var(--bg-canvas-elevated)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
                 <button
-                  key={ins.id}
-                  type="button"
-                  onClick={() => onSelectInsight(ins.id)}
-                  className={`w-full rounded-2xl border p-3.5 text-left transition-colors ${
-                    selected
-                      ? "border-violet-500/60 bg-violet-500/12"
-                      : "border-[#1f2b48] bg-[#11192e] hover:border-[#2d3d64]"
-                  }`}
+                  type="submit"
+                  disabled={challengeReason.trim().length < 5}
+                  aria-label="Run Verification Pass"
+                  className="inline-flex items-center gap-1.5 rounded-xl px-5 py-3 text-sm font-semibold text-white disabled:opacity-40"
+                  style={{ backgroundColor: "var(--accent-emerald)" }}
                 >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <StatusBadge status={ins.status} />
-                    <ConfidenceBadge confidence={ins.confidence} />
-                    {verdictCount > 0 && (
-                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                        {verdictCount} review(s)
+                  <Send className="h-4 w-4" aria-hidden="true" />
+                  Verify
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* Side-by-side Original vs Revised comparison + Revision History */}
+      {(historyForActive.length > 0 || showHistory) && (
+        <section className="space-y-4">
+          <h3
+            className="font-editorial text-2xl font-medium"
+            style={{ color: "var(--text-primary)" }}
+          >
+            Verdicts & Side-by-Side Revisions ({historyForActive.length})
+          </h3>
+          {historyForActive.length === 0 ? (
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              No challenges submitted for this claim yet.
+            </p>
+          ) : (
+            historyForActive.map((rec) => (
+              <article key={rec.id} className="editorial-card rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <VerdictBadge verdict={rec.verdict} />
+                    {rec.challengeMode && (
+                      <span
+                        className="rounded-full px-2.5 py-0.5 text-[11px] font-medium capitalize"
+                        style={{ backgroundColor: "var(--bg-muted)", color: "var(--text-secondary)" }}
+                      >
+                        Mode: {rec.challengeMode.replace("_", " ")}
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 text-sm font-medium text-slate-100 leading-snug">
-                    {ins.title}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
-
-        {/* Active Insight Dossier + Challenge Form */}
-        <section className="space-y-5 lg:col-span-8">
-          {activeInsight && (
-            <>
-              <div className="rounded-2xl border border-[#1f2b48] bg-[#11192e] p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-violet-400">
-                      <Scale className="h-3.5 w-3.5" aria-hidden="true" />
-                      Claim Under Examination
-                    </p>
-                    <h2 className="mt-1 text-lg font-semibold text-slate-50">
-                      {activeInsight.title}
-                    </h2>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateInsightStatus(activeInsight.id, "accepted")
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Accept
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateInsightStatus(activeInsight.id, "rejected")
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      Reject
-                    </button>
-                  </div>
+                  <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {new Date(rec.timestamp).toLocaleString()}
+                  </span>
                 </div>
 
-                <p className="text-sm text-slate-200 leading-relaxed">
-                  {activeInsight.conclusion}
+                <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                  <strong>Your challenge:</strong> {rec.challengeReason}
                 </p>
 
+                {/* Original vs Revised side-by-side */}
                 <div className="grid gap-3 md:grid-cols-2">
-                  <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 space-y-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                      Supporting Evidence ({activeInsight.supportingEvidenceIds.length})
+                  <div
+                    className="rounded-xl border p-3.5 text-xs space-y-1"
+                    style={{
+                      backgroundColor: "var(--bg-canvas-elevated)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <p className="font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                      Original Conclusion
                     </p>
-                    <div className="space-y-2">
-                      {activeInsight.supportingEvidenceIds.map((id) => {
-                        const rec = evidenceById.get(id);
-                        return (
-                          <div key={id} className="text-xs text-slate-300 space-y-1">
-                            <CitationChip
-                              id={id}
-                              tone="support"
-                              onClick={onInspectEvidence}
-                            />
-                            {rec && (
-                              <p className="text-slate-400 line-clamp-2">
-                                {rec.date ? `[${rec.date}] ` : ""}
-                                {rec.excerpt}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <p className="font-medium line-through opacity-75" style={{ color: "var(--text-primary)" }}>
+                      {rec.originalConclusion ?? "Prior claim snapshot"}
+                    </p>
                   </div>
-                  <div className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3.5 space-y-2">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-300">
-                      Contradictory Evidence ({activeInsight.contradictoryEvidenceIds.length})
+                  <div
+                    className="rounded-xl border p-3.5 text-xs space-y-1"
+                    style={{
+                      backgroundColor: "var(--accent-emerald-soft)",
+                      borderColor: "color-mix(in srgb, var(--accent-emerald) 25%, transparent)",
+                    }}
+                  >
+                    <p className="font-semibold uppercase tracking-wider" style={{ color: "var(--accent-emerald-text)" }}>
+                      Revised Verdict
                     </p>
-                    {activeInsight.contradictoryEvidenceIds.length === 0 ? (
-                      <p className="text-xs text-slate-400">
-                        No contradictory records currently attached. Submit a challenge below if you know of conflicting context.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {activeInsight.contradictoryEvidenceIds.map((id) => {
-                          const rec = evidenceById.get(id);
-                          return (
-                            <div key={id} className="text-xs text-slate-300 space-y-1">
-                              <CitationChip
-                                id={id}
-                                tone="contra"
-                                onClick={onInspectEvidence}
-                              />
-                              {rec && (
-                                <p className="text-slate-400 line-clamp-2">
-                                  {rec.date ? `[${rec.date}] ` : ""}
-                                  {rec.excerpt}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <p className="font-medium" style={{ color: "var(--text-primary)" }}>
+                      {rec.revisedConclusion ?? rec.rationale}
+                    </p>
                   </div>
                 </div>
-              </div>
 
-              {/* Challenge Submission Form */}
-              {isVerifying ? (
-                <LoadingPanel label="Running independent Gemini verification pass in AI Courtroom…" />
-              ) : (
-                <form
-                  onSubmit={handleSubmit}
-                  className="rounded-2xl border border-[#2d3d64] bg-[#0e1527] p-5 space-y-4"
-                >
-                  <h3 className="text-sm font-semibold text-slate-100">
-                    Challenge This Insight
-                  </h3>
-                  <div>
-                    <label
-                      htmlFor="challenge-reason"
-                      className="block text-xs font-medium text-slate-300"
-                    >
-                      Why should this claim be re-examined? (required, min 5 chars)
-                    </label>
-                    <textarea
-                      id="challenge-reason"
-                      rows={3}
-                      required
-                      minLength={5}
-                      value={challengeReason}
-                      onChange={(e) => setChallengeReason(e.target.value)}
-                      placeholder="e.g. April's late commits were part of a one-off vendor outage rather than a recurring habit, and I took two weeks offline in March."
-                      className="mt-1.5 w-full rounded-xl border border-[#2d3d64] bg-[#11192e] p-3 text-sm text-slate-100 placeholder:text-slate-500"
-                    />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-4">
-                    <div className="sm:col-span-3">
-                      <label
-                        htmlFor="challenge-extra-evidence"
-                        className="block text-xs font-medium text-slate-300"
-                      >
-                        Optional additional evidence (saved as a private record in your vault)
-                      </label>
-                      <textarea
-                        id="challenge-extra-evidence"
-                        rows={2}
-                        value={additionalText}
-                        onChange={(e) => setAdditionalText(e.target.value)}
-                        placeholder="Paste omitted context, a calendar note, or receipt excerpt…"
-                        className="mt-1.5 w-full rounded-xl border border-[#2d3d64] bg-[#11192e] p-2.5 text-xs text-slate-100 placeholder:text-slate-500"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="challenge-extra-date"
-                        className="block text-xs font-medium text-slate-300"
-                      >
-                        Optional date
-                      </label>
-                      <input
-                        id="challenge-extra-date"
-                        type="date"
-                        value={additionalDate}
-                        onChange={(e) => setAdditionalDate(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-[#2d3d64] bg-[#11192e] px-2.5 py-2 text-xs text-slate-200"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={challengeReason.trim().length < 5}
-                      className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
-                    >
-                      <Send className="h-4 w-4" aria-hidden="true" />
-                      Run Verification Pass
-                    </button>
-                  </div>
-                </form>
-              )}
+                <p className="text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                  <strong>Why:</strong> {rec.rationale}
+                </p>
 
-              {/* Courtroom Verdicts & Revision History */}
-              {(historyForActive.length > 0 ||
-                (activeInsight.revisionHistory?.length ?? 0) > 0) && (
-                <section className="space-y-3">
-                  <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <History className="h-4 w-4 text-violet-400" aria-hidden="true" />
-                    Verdicts & Revision History ({historyForActive.length})
-                  </h3>
-
-                  <div className="space-y-3">
-                    {historyForActive.map((rec) => (
-                      <article
-                        key={rec.id}
-                        className="rounded-2xl border border-[#1f2b48] bg-[#11192e] p-4 space-y-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <VerdictBadge verdict={rec.verdict} />
-                          <span className="font-mono text-[11px] text-slate-400">
-                            {new Date(rec.timestamp).toLocaleString()}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-400">
-                          <strong>Challenge:</strong> {rec.challengeReason}
-                        </p>
-                        <p className="text-sm text-slate-200 leading-relaxed">
-                          {rec.rationale}
-                        </p>
-                        {rec.whatChanged.length > 0 && (
-                          <div className="rounded-xl border border-violet-500/20 bg-violet-500/10 p-3 text-xs text-violet-100">
-                            <p className="font-semibold">What changed:</p>
-                            <ul className="mt-1 list-disc space-y-1 pl-4">
-                              {rec.whatChanged.map((c, idx) => (
-                                <li key={idx}>{c}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-1.5">
-                          {rec.supportingEvidenceIds.map((id) => (
-                            <CitationChip
-                              key={id}
-                              id={id}
-                              tone="support"
-                              onClick={onInspectEvidence}
-                            />
-                          ))}
-                          {rec.contradictoryEvidenceIds.map((id) => (
-                            <CitationChip
-                              key={id}
-                              id={id}
-                              tone="contra"
-                              onClick={onInspectEvidence}
-                            />
-                          ))}
-                        </div>
-                      </article>
+                {rec.whatChanged.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-5 text-xs" style={{ color: "var(--text-secondary)" }}>
+                    {rec.whatChanged.map((c, idx) => (
+                      <li key={idx}>{c}</li>
                     ))}
-
-                    {activeInsight.revisionHistory &&
-                      activeInsight.revisionHistory.length > 0 && (
-                        <div className="rounded-2xl border border-[#1f2b48] bg-[#0c1324] p-4 space-y-2">
-                          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Prior Claim Snapshots
-                          </p>
-                          {activeInsight.revisionHistory.map((rev, idx) => (
-                            <div
-                              key={`${rev.timestamp}-${idx}`}
-                              className="border-t border-[#1f2b48] pt-2 text-xs text-slate-400 first:border-t-0 first:pt-0"
-                            >
-                              <p className="text-slate-300">
-                                <span className="font-mono text-[11px] text-violet-300">
-                                  {rev.changedFields.join(", ")}
-                                </span>{" "}
-                                · prior status: {rev.previousStatus} · prior confidence:{" "}
-                                {rev.previousConfidence}
-                              </p>
-                              <p className="mt-0.5 line-through opacity-75">
-                                {rev.previousConclusion}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                  </div>
-                </section>
-              )}
-            </>
+                  </ul>
+                )}
+              </article>
+            ))
           )}
         </section>
-      </div>
+      )}
     </div>
   );
 }

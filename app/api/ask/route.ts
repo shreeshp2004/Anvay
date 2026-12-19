@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { selectRelevantEvidence } from "@/lib/context-selector";
 import { validateEvidenceReferences } from "@/lib/evidence-utils";
 import {
   GeminiServiceError,
@@ -7,6 +8,7 @@ import {
 import { AskRequestSchema, GeminiAskOutputSchema } from "@/lib/schemas";
 import {
   PROMPT_INJECTION_DEFENSE,
+  checkJsonBodySize,
   checkRateLimit,
   safeErrorResponse,
   wrapUntrustedData,
@@ -33,6 +35,15 @@ export async function POST(request: Request) {
     });
   }
 
+  const sizeCheck = checkJsonBodySize(request);
+  if (!sizeCheck.ok) {
+    return safeErrorResponse({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the 1.5 MB limit.",
+    });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -56,7 +67,14 @@ export async function POST(request: Request) {
   const { question, evidence, insights, history } = parsed.data;
   const validIdSet = new Set(evidence.map((e) => e.id));
 
-  const compactEvidenceList = evidence.map((e) => ({
+  // Efficiency: only send top relevant records in prompt; full ledger remains accessible via deterministic tools
+  const { selected, omittedCount } = selectRelevantEvidence({
+    evidence,
+    query: question,
+    maxRecords: 35,
+  });
+
+  const compactEvidenceList = selected.map((e) => ({
     id: e.id,
     date: e.date,
     category: e.category,
@@ -100,7 +118,7 @@ export async function POST(request: Request) {
     `User Question:\n${wrapUntrustedData("user_question", question)}`,
     historyBlock,
     insightsBlock,
-    `\nEvidence Ledger Overview (use tools for exact totals & filtered lookups):\n${wrapUntrustedData(
+    `\nSelected Relevant Evidence (${selected.length} of ${evidence.length}${omittedCount > 0 ? `; ${omittedCount} omitted from prompt — use lookup_evidence/get_monthly_totals tools for full ledger` : ""}):\n${wrapUntrustedData(
       "evidence_ledger",
       JSON.stringify(compactEvidenceList, null, 2)
     )}`,

@@ -1,102 +1,87 @@
 # ANVAY — Your Year, Reconsidered
 
-**ANVAY** is a competition-grade, evidence-grounded, privacy-first GenAI year-in-review intelligence application built with **Next.js App Router**, **TypeScript strict mode**, **Tailwind CSS**, **Recharts**, **Zod**, **Papa Parse**, **IndexedDB**, and the official **`@google/genai`** SDK.
-
-Unlike generic AI recaps that invent stories or fabricate mood/productivity scores, ANVAY anchors every insight, contradiction, courtroom revision, chat response, future plan, and public narrative to **application-generated stable evidence IDs** and **deterministic TypeScript calculations**.
+**ANVAY** is an evidence-grounded, privacy-first GenAI annual reflection platform built with **Next.js 16 App Router**, **TypeScript strict mode**, **Tailwind CSS v4**, **Recharts**, **Zod v4**, **Papa Parse**, **IndexedDB (`idb`)**, and the official **`@google/genai`** SDK.
 
 ---
 
-## Key Modules
+## Problem Statement
+Annual reviews and AI "year-in-review" recaps typically hallucinate narratives, invent mood/productivity scores, blur correlation with causation, and expose private records inside shareable summaries.
 
-1. **Universal Evidence Ingestion (`Evidence Vault`)** — Multi-file upload for CSV, JSON, TXT, MD, ICS calendars, PDFs, images, audio, and pasted journal text. Validates extensions, sizes, and content. Structured files parse locally via Papa Parse / RFC 5545 ICS / JSON / text splitting; PDFs, images, audio, and optional text normalization use Gemini multimodal structured outputs. New records default to **`isPrivate: true`**.
-2. **Evidence Vault** — Searchable, filterable, inline-editable evidence ledger with ID, source, date (`null` if missing — never invented), category, verbatim excerpt, factual observation, context notes, verification toggle, privacy toggle, and deletion.
-3. **Annual Intelligence Engine (`Overview`)** — Real Gemini structured outputs identifying patterns, achievements, obstacles, turning points, contradictions, and blind spots. Validates every citation against the real ledger and rejects fabricated IDs. Distinguishes observation vs. interpretation and correlation vs. causation.
-4. **Interactive Year Timeline (`Timeline`)** — Recharts monthly activity and category distribution charts, documented spend sums (only when numeric amounts exist), evidence coverage percentage, missing months highlight, milestone cards, and chronological timeline. Zero fabricated mood/productivity/energy scores.
-5. **Intention vs Reality** — Compares explicitly stated goals against documented outcomes and conflicting records (`aligned`, `partial`, `conflicting`, `unknown`).
-6. **AI Courtroom** — Independent skeptical Gemini verification pass examining original claim, supporting evidence, contradictory evidence, and user challenge/additional evidence. Returns `supported`, `revised`, `rejected`, or `insufficient_evidence` with revision history and diff.
-7. **Ask ANVAY** — Evidence-grounded conversational Q&A using **Gemini function calling** over deterministic TypeScript ledger tools (`get_monthly_totals`, `get_category_counts`, `get_date_range_summary`, `lookup_evidence`). Includes clickable citation chips, uncertainty disclosures, and targeted follow-up questions when evidence is insufficient.
-8. **Missing Chapters** — Highlights missing months and low-evidence categories, generates personalized reflection prompts, and lets answers become new private evidence records.
-9. **Future Architect** — Generates 30-day, 90-day, and annual action plans exclusively from **accepted or revised** insights, with inline editing, completion tracking, and downloadable `.ics` calendar events.
-10. **Alternate Futures** — Hypothetical scenario explorer based on user-selected habits/commitments with explicit assumptions, tradeoffs, limitations, and non-prediction disclaimers (`isPrediction: false`).
-11. **Privacy Firewall** — Enforced server-side before calling Gemini for public stories (and defense-in-depth filtered on the client). Blocks private records, unapproved records, and any insights or plans referencing private/unapproved IDs. Never forwards private chat history or summaries.
-12. **Story Studio** — Approval preview, section removal/restore before export, responsive editorial layout, Print-to-PDF (`@media print`), and downloadable Markdown/text export.
+## Proposed Solution
+**ANVAY** anchors every insight, turning point, blind spot, conversational answer, future plan, and public story to **application-generated stable evidence IDs** and **deterministic TypeScript calculations** — featuring **AI Courtroom** as its signature innovation, letting users cross-examine and revise AI conclusions with real counter-evidence.
 
 ---
 
-## Quick Start
+## Key Features
+1. **Overview & Editorial Landing Hero** — Warm Ivory & Forest Emerald editorial workspace with Light/Dark modes, *"Your Year in One Line"* banner, annual snapshot KPIs, validated Insights, and Intention vs Reality comparisons.
+2. **Intelligent Evidence Vault** — Import CSV, JSON, ICS calendars, TXT/MD journals, project logs, team retrospectives, PDFs, images, audio, or manual memories. Automatic date extraction (`null` when missing — never invented), duplicate detection via content fingerprint, inline editing, CSV export, and **3-tier privacy (`Public | Private | Sensitive`)**.
+3. **Life Fingerprint** — 6-dimension Radar Chart (relative **evidence density** — never fabricated emotional scores), interactive Year Calendar Heatmap with month drilldown, Category Distribution Donut Chart, Monthly Trend, and accessible data-table alternatives.
+4. **AI Courtroom (Signature Feature)** — Versioned claims (`v1.0` → `v1.1`), Supporting vs Contradictory evidence panels, Alternative Interpretations, Limitations, **5 challenge modes** (`Disagree`, `Add Context`, `Add Counter-Evidence`, `Request Alternative`, `Reconsider`), independent Gemini re-evaluation, side-by-side Original vs Revised comparison, and full revision history.
+5. **Turning Points & Butterfly Effect** — Chronological timeline + interactive keyboard-accessible SVG network graph strictly distinguishing `Correlation`, `Plausible Influence`, and `Documented Causation`.
+6. **Blind Spot Detector** — Surfaces missing months, underrepresented categories, inconsistencies, and unresolved goals with *"Why it matters"* explanations and reflection prompts that save new Private evidence.
+7. **Ask ANVAY** — Conversational Q&A using **Gemini function calling** over deterministic TypeScript ledger tools (`get_monthly_totals`, `get_category_counts`, `get_date_range_summary`, `lookup_evidence`), prompt relevance selection, clickable citations, and uncertainty disclosures.
+8. **Future Architect & Alternate Futures** — 3 ranked Strategic Priorities (Accept/Reject), tabbed Q1–Q4 Roadmap / Action Plans / Weekly Habits / Success Metrics / Obstacles & Contingencies, `.ics` calendar export, and hypothetical non-prediction scenarios.
+9. **Story Studio (Life Wrapped) & Privacy Firewall** — 8-slide animated presentation deck with Letter to Future Self, slide exclude/restore, Export Preview, `.txt` / `.md` downloads, Print-to-PDF, and a **server-side Privacy Firewall** blocking both `Private` and `Sensitive` records (and derived insights/plans) before calling Gemini.
 
-### 1. Install dependencies
+---
+
+## Architecture
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/EVALUATION_MAPPING.md](docs/EVALUATION_MAPPING.md) for full details.
+
+- **Client:** React 19 + `next/dynamic` lazy-loaded visualizations + IndexedDB local persistence (`idb`).
+- **Server API Routes (`app/api/`):** `status`, `ingest`, `analyze` (cached by content hash), `courtroom`, `ask` (function calling), `plan`, `alternate-futures`, and `story` (Privacy Firewall).
+- **Gemini Integration:** Official `@google/genai@^3.12.0` SDK running strictly server-side using `GEMINI_API_KEY` and `GEMINI_MODEL`, with Zod v4 `toJSONSchema` (bounds stripped for Gemini constrained decoding; full bounds enforced post-response via Zod).
+
+## Technology Stack
+- **Framework:** Next.js `16.5.3` (App Router, Turbopack), React `19.3.1`, TypeScript `^5` (`strict: true`)
+- **AI:** `@google/genai@^3.12.0` (`gemini-3.5-flash-lite` default)
+- **Validation & Parsing:** `zod@^4.6.7`, `papaparse@^5.7.2`
+- **UI & Charts:** Tailwind CSS `4.3.3`, `lucide-react`, `recharts@^3.11.3`, `Newsreader` + `Inter` + `JetBrains Mono`
+- **Persistence & Testing:** `idb@^8.0.4`, `vitest@^5.1.2`, `@playwright/test@^1.66.1`
+
+---
+
+## Installation & Local Setup
+
 ```bash
 npm install
 ```
-*(On Windows PowerShell where `npm.ps1` may be blocked by execution policy, use `npm.cmd`.)*
+*(On Windows PowerShell where `npm.ps1` may be blocked, use `npm.cmd`.)*
 
-### 2. Configure environment variables
-Copy `.env.example` to `.env.local` and set your real [Google AI Studio](https://aistudio.google.com/apikey) key:
+Copy `.env.example` to `.env.local` and supply your own Google AI Studio API key:
 
-```bash
-GEMINI_API_KEY=your_real_gemini_api_key
+```env
+GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=gemini-3.5-flash-lite
+ANVAY_RATE_LIMIT_PER_MINUTE=20
+ANVAY_GEMINI_TIMEOUT_MS=45000
 ```
 
-All API credentials remain **strictly server-side**. ANVAY never silently substitutes mocked AI responses in production — when `GEMINI_API_KEY` is missing, AI routes explicitly return `503 GEMINI_NOT_CONFIGURED`.
-
-### 3. Run locally
+Start locally:
 ```bash
 npm run dev
 ```
-Open [http://localhost:3000](http://localhost:3000). Use the **Verify Model** button in Overview to check live model availability against your API key via `/api/status?verify=true`.
-
----
-
-## Demo Experience
-
-Click **Load Demo Dataset** on Overview to load a clearly labelled synthetic 2026 **input dataset** (raw journal entries, expense CSV rows, ICS calendar events, and JSON project logs — **no pre-generated AI answers**). It intentionally includes:
-- Missing months (`2026-03` and `2026-08`)
-- Contradictory evidence (dining spend goal vs. actual receipts; claimed April balance vs. late-night calendar/commit logs)
-- A private health/therapy reflection (`isPrivate: true`)
-- A realistic September turning point (scope reduction + 6:30pm boundary)
+Open [http://localhost:3000](http://localhost:3000).
 
 ---
 
 ## Testing & Verification Commands
 
 ```bash
-# ESLint
-npm run lint
-
-# TypeScript strict typecheck
-npm run typecheck
-
-# Vitest unit tests (CSV/ICS/JSON/TXT parsing, date handling, citation validation,
-# Privacy Firewall, numerical aggregation, Zod error rejection, prompt-injection escaping)
-npm test
-
-# Playwright end-to-end tests (install Chromium once with: npx playwright install chromium)
-npm run test:e2e
-
-# Production build
-npm run build
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint
+npm test            # vitest run (unit & integration tests)
+npm run build       # next build (production build)
+npm run test:e2e    # playwright test (requires: npx playwright install chromium)
 ```
 
 ---
 
-## Security & Privacy Summary
+## Security & Accessibility Highlights
+- **Security:** Server-only API key, Zod v4 validation on all routes/outputs, `<untrusted_data>` prompt-injection fencing, `1.5 MB` JSON / `5–8 MB` upload limits, per-IP rate limiting, HTTP security headers (`nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`), secret redaction (`AIza…` and `AQ.…`), consent gate with separate `Sensitive` opt-in, server-side Privacy Firewall, zero `dangerouslySetInnerHTML`, zero committed secrets.
+- **Accessibility:** Semantic landmarks, skip-to-content link, modal focus trapping & restoration, keyboard-accessible Butterfly Effect SVG nodes, chart data-table alternatives, ARIA live regions, visible focus rings, reduced-motion support, and high-contrast light/dark modes.
 
-- Uploaded files and user text are wrapped in `<untrusted_data>` fences with closing-tag defanging so content cannot override system instructions.
-- Every API request and Gemini JSON response is strictly validated with **Zod v4**.
-- Rate limiting (sliding window per IP), request timeouts, bounded retries on transient errors, and safe error serialization prevent secret/evidence leakage.
-- Explicit user consent modal is required before sending personal evidence to Gemini.
-- Workspace data is stored locally in IndexedDB with a one-click **Clear All Data** option.
-- No unsafe HTML rendering (`dangerouslySetInnerHTML` is never used).
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system design and API details.
-
----
-
-## Deployment
-
-Deploy seamlessly to Vercel, Cloud Run, or any Node.js `>= 22` host:
-1. Configure `GEMINI_API_KEY` and `GEMINI_MODEL` (plus optional `ANVAY_RATE_LIMIT_PER_MINUTE` and `ANVAY_GEMINI_TIMEOUT_MS`) as server-side environment variables.
-2. Run `npm run build` followed by `npm start`.
-3. Note: the built-in in-memory rate limiter is ideal for single-node/demo deployments; swap to Redis/Upstash for multi-instance production scaling.
+## Known Limitations
+- **In-memory rate limiter & analysis cache:** Suitable for single-node/local deployments; swap to Redis/Upstash for multi-instance production scaling.
+- **Playwright Chromium:** E2E test suite is authored in `tests/e2e/anvay.spec.ts` (mocking APIs strictly in tests); install Chromium once with `npx playwright install chromium` to run locally.
+- **Active API key validity:** Ensure `.env.local` holds an active, unrevoked Google AI Studio key; if revoked/invalid, all AI routes honestly return HTTP `401 GEMINI_AUTH_ERROR` (never silent mock output).

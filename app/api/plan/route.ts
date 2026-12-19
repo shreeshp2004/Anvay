@@ -8,22 +8,27 @@ import { GeminiServiceError, generateStructured } from "@/lib/gemini";
 import { GeminiPlanOutputSchema, PlanRequestSchema } from "@/lib/schemas";
 import {
   PROMPT_INJECTION_DEFENSE,
+  checkJsonBodySize,
   checkRateLimit,
   safeErrorResponse,
   wrapUntrustedData,
 } from "@/lib/security";
-import type { ActionPlanItem } from "@/lib/types";
+import type {
+  ActionPlanItem,
+  QuarterMilestone,
+  StrategicPriority,
+} from "@/lib/types";
 
 const PLAN_SYSTEM_PROMPT = `
 ${PROMPT_INJECTION_DEFENSE}
 
 You are ANVAY's Future Architect.
-Create realistic, grounded 30-day ("30d"), 90-day ("90d"), and annual ("annual") action plans derived ONLY from the provided accepted or revised insights and their evidence.
-Rules:
-- Generate at least one plan for each horizon ("30d", "90d", "annual").
-- Cite only real insightIds and evidenceIds from the supplied input.
-- Include realistic weekly actions, measurable milestones, explicit resourceConstraints, and an ISO YYYY-MM-DD reviewDate (relative to the latest evidence date or realistic horizon).
-- Avoid vague platitudes; tie every goal directly to documented patterns, obstacles, or turning points.
+Convert accepted or revised annual insights into a realistic, evidence-grounded next-year blueprint containing:
+1. priorities: exactly 3 ranked Strategic Priorities explaining their connection to actual annual evidence.
+2. quarters: Q1, Q2, Q3, Q4 roadmap milestones with theme, deliverables, and evidenceIds.
+3. plans: at least one plan for "30d", "90d", and "annual" horizons containing weeklyActions, monthlyActions, weeklyHabits, successIndicators, obstacles, contingencyPlans, resourceConstraints, milestones, and ISO YYYY-MM-DD reviewDate.
+
+Cite ONLY exact insightIds and evidenceIds from the supplied input.
 `.trim();
 
 export async function POST(request: Request) {
@@ -33,6 +38,15 @@ export async function POST(request: Request) {
       status: 429,
       code: "RATE_LIMITED",
       message: `Too many requests. Retry in ${rl.retryAfterSeconds}s.`,
+    });
+  }
+
+  const sizeCheck = checkJsonBodySize(request);
+  if (!sizeCheck.ok) {
+    return safeErrorResponse({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the 1.5 MB limit.",
     });
   }
 
@@ -108,30 +122,49 @@ export async function POST(request: Request) {
       temperature: 0.3,
     });
 
-    const plans: ActionPlanItem[] = data.plans.map((p, idx) => {
-      const ev = validateEvidenceReferences(p.evidenceIds, validEvidenceIds);
-      const ins = validateEvidenceReferences(p.insightIds, validInsightIds);
-      return {
-        id: `PLN-${p.horizon.toUpperCase()}-${stableHash(`${p.goal}|${idx}`).toUpperCase()}`,
-        horizon: p.horizon,
-        goal: p.goal,
-        rationale: p.rationale,
-        evidenceIds: ev.valid,
-        insightIds: ins.valid,
-        weeklyActions: p.weeklyActions.map((a, aIdx) => ({
-          id: `ACT-${stableHash(`${p.goal}|${a.title}|${aIdx}`).toUpperCase()}`,
-          title: a.title,
-          cadence: a.cadence,
-          weekLabel: a.weekLabel,
-          completed: false,
-        })),
-        milestones: p.milestones,
-        resourceConstraints: p.resourceConstraints,
-        reviewDate: normalizeDate(p.reviewDate),
-      };
-    });
+    const priorities: StrategicPriority[] = (data.priorities ?? []).map((pr, idx) => ({
+      id: `PRI-${stableHash(`${pr.title}|${idx}`).toUpperCase()}`,
+      rank: pr.rank || idx + 1,
+      title: pr.title,
+      summary: pr.summary,
+      rationale: pr.rationale,
+      evidenceIds: validateEvidenceReferences(pr.evidenceIds, validEvidenceIds).valid,
+      quarterFocus: pr.quarterFocus,
+      status: "pending",
+    }));
 
-    return NextResponse.json({ plans, model });
+    const quarters: QuarterMilestone[] = (data.quarters ?? []).map((q) => ({
+      quarter: q.quarter,
+      theme: q.theme,
+      deliverables: q.deliverables,
+      evidenceIds: validateEvidenceReferences(q.evidenceIds, validEvidenceIds).valid,
+    }));
+
+    const plans: ActionPlanItem[] = data.plans.map((p, idx) => ({
+      id: `PLN-${p.horizon.toUpperCase()}-${stableHash(`${p.goal}|${idx}`).toUpperCase()}`,
+      horizon: p.horizon,
+      goal: p.goal,
+      rationale: p.rationale,
+      evidenceIds: validateEvidenceReferences(p.evidenceIds, validEvidenceIds).valid,
+      insightIds: validateEvidenceReferences(p.insightIds, validInsightIds).valid,
+      weeklyActions: p.weeklyActions.map((a, aIdx) => ({
+        id: `ACT-${stableHash(`${p.goal}|${a.title}|${aIdx}`).toUpperCase()}`,
+        title: a.title,
+        cadence: a.cadence,
+        weekLabel: a.weekLabel,
+        completed: false,
+      })),
+      milestones: p.milestones,
+      resourceConstraints: p.resourceConstraints,
+      reviewDate: normalizeDate(p.reviewDate),
+      monthlyActions: p.monthlyActions ?? [],
+      weeklyHabits: p.weeklyHabits ?? [],
+      successIndicators: p.successIndicators ?? [],
+      obstacles: p.obstacles ?? [],
+      contingencyPlans: p.contingencyPlans ?? [],
+    }));
+
+    return NextResponse.json({ priorities, quarters, plans, model });
   } catch (err) {
     if (err instanceof GeminiServiceError) {
       return safeErrorResponse({

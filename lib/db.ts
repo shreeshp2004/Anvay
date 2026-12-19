@@ -10,16 +10,23 @@ export const EMPTY_WORKSPACE_STATE: WorkspaceState = {
   evidence: [],
   insights: [],
   intentions: [],
+  turningPoints: [],
+  butterflyConnections: [],
+  blindSpots: [],
   missingQuestions: [],
   courtroomRecords: [],
   plans: [],
+  strategicPriorities: [],
+  quarterMilestones: [],
   scenarios: [],
   story: null,
   chatMessages: [],
   analysisSummary: null,
   consentConfirmed: false,
+  sensitiveConsentConfirmed: false,
   consentTimestamp: null,
   demoLoaded: false,
+  theme: "light",
 };
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
@@ -48,6 +55,11 @@ export async function loadWorkspaceState(): Promise<WorkspaceState> {
     return {
       ...EMPTY_WORKSPACE_STATE,
       ...stored,
+      evidence: (stored.evidence ?? []).map((e) => ({
+        ...e,
+        privacy: e.privacy ?? (e.isPrivate ? "private" : "public"),
+        isPrivate: (e.privacy ?? (e.isPrivate ? "private" : "public")) !== "public",
+      })),
     };
   } catch {
     return EMPTY_WORKSPACE_STATE;
@@ -70,6 +82,6 @@ export async function clearWorkspaceState(): Promise<void> {
     const db = await getDb();
     await db.delete(STORE_NAME, WORKSPACE_KEY);
   } catch {
-    // Ignore storage clear errors gracefully
+    // Ignore errors gracefully
   }
 }

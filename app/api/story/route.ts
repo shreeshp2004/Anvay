@@ -8,6 +8,7 @@ import { GeminiServiceError, generateStructured } from "@/lib/gemini";
 import { GeminiStoryOutputSchema, StoryRequestSchema } from "@/lib/schemas";
 import {
   PROMPT_INJECTION_DEFENSE,
+  checkJsonBodySize,
   checkRateLimit,
   safeErrorResponse,
   wrapUntrustedData,
@@ -17,13 +18,15 @@ import type { PublicStory } from "@/lib/types";
 const STORY_SYSTEM_PROMPT = `
 ${PROMPT_INJECTION_DEFENSE}
 
-You are ANVAY's Story Studio narrator.
-Write a compelling, grounded, privacy-safe public year-in-review narrative using ONLY the explicitly approved public evidence, public-safe insights, and public-safe plans provided below.
-Rules:
-- Never speculate about gaps or missing months as secret/private events.
-- Do not fabricate scores, metrics, or unverified achievements.
-- Cite only exact evidence IDs present in the approved public evidence list.
-- Include meaningful milestones, lessons, achievements, and future commitments.
+You are ANVAY's Story Studio narrator crafting an editorial Life Wrapped presentation.
+Write strictly from the explicitly approved PUBLIC evidence, public-safe insights, and public-safe plans provided below.
+Include:
+- yearInOneSentence: a single calm editorial sentence summarizing the approved year.
+- sections: up to 8 presentation slides covering these kinds when evidence supports them:
+  "year_sentence", "defining_moments", "achievements", "lessons", "unexpected_discoveries", "unfinished_chapters", "commitments", "future_letter".
+- letterToFutureSelf: a grounded, thoughtful letter to the future self.
+- NEVER speculate about missing months as private events or invent scores.
+- Cite ONLY exact IDs from the approved public evidence list.
 `.trim();
 
 export async function POST(request: Request) {
@@ -33,6 +36,15 @@ export async function POST(request: Request) {
       status: 429,
       code: "RATE_LIMITED",
       message: `Too many requests. Retry in ${rl.retryAfterSeconds}s.`,
+    });
+  }
+
+  const sizeCheck = checkJsonBodySize(request);
+  if (!sizeCheck.ok) {
+    return safeErrorResponse({
+      status: 413,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the 1.5 MB limit.",
     });
   }
 
@@ -56,7 +68,7 @@ export async function POST(request: Request) {
     });
   }
 
-  // CRITICAL: Enforce Privacy Firewall on the server BEFORE building any Gemini prompt.
+  // Server-side Privacy Firewall blocks BOTH private and sensitive records BEFORE calling Gemini
   const firewall = applyPrivacyFirewall({
     evidence: parsed.data.evidence,
     approvedEvidenceIds: parsed.data.approvedEvidenceIds,
@@ -69,13 +81,12 @@ export async function POST(request: Request) {
       status: 400,
       code: "NO_PUBLIC_EVIDENCE",
       message:
-        "Privacy Firewall blocked story generation because no evidence records are both marked public and explicitly approved for sharing.",
+        "Privacy Firewall blocked story generation because no evidence records are both marked Public and explicitly approved for sharing.",
     });
   }
 
   const validPublicIds = new Set(firewall.publicEvidence.map((e) => e.id));
 
-  // Only firewall-cleared public objects are serialized into the Gemini prompt.
   const prompt = [
     `Narrative tone: ${parsed.data.tone}`,
     `Approved Public Evidence (${firewall.publicEvidence.length} records):`,
@@ -140,17 +151,18 @@ export async function POST(request: Request) {
       title: data.title,
       subtitle: data.subtitle,
       yearLabel: data.yearLabel,
+      yearInOneSentence: data.yearInOneSentence,
       openingNote: data.openingNote,
       sections: data.sections.map((s, idx) => ({
         id: `STR-${stableHash(`${s.heading}|${idx}`).toUpperCase()}`,
         heading: s.heading,
         body: s.body,
         kind: s.kind,
-        evidenceIds: validateEvidenceReferences(s.evidenceIds, validPublicIds)
-          .valid,
+        evidenceIds: validateEvidenceReferences(s.evidenceIds, validPublicIds).valid,
         excluded: false,
       })),
       closingCommitment: data.closingCommitment,
+      letterToFutureSelf: data.letterToFutureSelf,
       generatedAt: new Date().toISOString(),
       firewallReport: firewall.report,
     };

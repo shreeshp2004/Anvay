@@ -4,7 +4,10 @@ import type {
   Evidence,
   FirewallReport,
   Insight,
+  LifeDimensionKey,
+  LifeDimensionStat,
   MonthlyBucket,
+  PrivacyLevel,
   PublicStory,
 } from "./types";
 
@@ -36,6 +39,72 @@ export function stableHash(input: string): string {
 }
 
 /**
+ * Neutralize CSV formula injection (Excel/Sheets DDE/formula execution) on exported cells.
+ */
+export function sanitizeCsvCell(value: unknown): string {
+  const str = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+/**
+ * Normalize record privacy level, staying 100% compatible with legacy `isPrivate: boolean`.
+ */
+export function getPrivacyLevel(record: Pick<Evidence, "isPrivate" | "privacy">): PrivacyLevel {
+  if (record.privacy === "public" || record.privacy === "private" || record.privacy === "sensitive") {
+    return record.privacy;
+  }
+  return record.isPrivate ? "private" : "public";
+}
+
+/**
+ * Generate a deduplication fingerprint based on date + normalized excerpt text.
+ */
+export function computeEvidenceFingerprint(
+  date: string | null,
+  excerpt: string
+): string {
+  const normText = excerpt.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
+  return `FP-${stableHash(`${date ?? "undated"}|${normText}`)}`;
+}
+
+/**
+ * Deduplicate incoming evidence against an existing ledger (by ID or fingerprint).
+ */
+export function deduplicateEvidence(
+  existing: Evidence[],
+  incoming: Evidence[]
+): { unique: Evidence[]; duplicateCount: number } {
+  const seenIds = new Set(existing.map((e) => e.id));
+  const seenFingerprints = new Set(
+    existing.map((e) => e.fingerprint ?? computeEvidenceFingerprint(e.date, e.excerpt))
+  );
+
+  const unique: Evidence[] = [];
+  let duplicateCount = 0;
+
+  for (const item of incoming) {
+    const fp = item.fingerprint ?? computeEvidenceFingerprint(item.date, item.excerpt);
+    if (seenIds.has(item.id) || seenFingerprints.has(fp)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seenIds.add(item.id);
+    seenFingerprints.add(fp);
+    unique.push({
+      ...item,
+      privacy: getPrivacyLevel(item),
+      isPrivate: getPrivacyLevel(item) !== "public",
+      fingerprint: fp,
+    });
+  }
+
+  return { unique, duplicateCount };
+}
+
+/**
  * Generate an application-controlled stable evidence ID.
  */
 export function generateEvidenceId(
@@ -62,25 +131,24 @@ export function normalizeDate(raw: string | null | undefined): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // Match strict YYYY-MM-DD prefix (handles ISO timestamps and YYYY-MM-DD)
   const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/.exec(trimmed);
   if (isoMatch) {
-    const year = Number(isoMatch[1]);
-    const month = Number(isoMatch[2]);
-    const day = Number(isoMatch[3]);
-    return validateCalendarDate(year, month, day);
+    return validateCalendarDate(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]),
+      Number(isoMatch[3])
+    );
   }
 
-  // Match ICS compact date YYYYMMDD or YYYYMMDDTHHMMSSZ
   const icsMatch = /^(\d{4})(\d{2})(\d{2})(?:T\d{6}Z?)?$/.exec(trimmed);
   if (icsMatch) {
-    const year = Number(icsMatch[1]);
-    const month = Number(icsMatch[2]);
-    const day = Number(icsMatch[3]);
-    return validateCalendarDate(year, month, day);
+    return validateCalendarDate(
+      Number(icsMatch[1]),
+      Number(icsMatch[2]),
+      Number(icsMatch[3])
+    );
   }
 
-  // Match slash YYYY/MM/DD
   const slashIsoMatch = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(trimmed);
   if (slashIsoMatch) {
     return validateCalendarDate(
@@ -90,7 +158,6 @@ export function normalizeDate(raw: string | null | undefined): string | null {
     );
   }
 
-  // Match unambiguous textual dates like "Jan 14, 2026" or "14 January 2026"
   const hasFourDigitYear = /\b(19|20)\d{2}\b/.test(trimmed);
   const hasMonthName =
     /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(trimmed);
@@ -130,7 +197,6 @@ function validateCalendarDate(
 
 /**
  * Validate cited evidence IDs against the actual evidence ledger.
- * Rejects fabricated citations rather than accepting hallucinated IDs.
  */
 export function validateEvidenceReferences(
   ids: string[],
@@ -144,11 +210,8 @@ export function validateEvidenceReferences(
     const id = rawId.trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    if (validEvidenceIds.has(id)) {
-      valid.push(id);
-    } else {
-      rejected.push(id);
-    }
+    if (validEvidenceIds.has(id)) valid.push(id);
+    else rejected.push(id);
   }
 
   return { valid, rejected };
@@ -156,12 +219,8 @@ export function validateEvidenceReferences(
 
 /**
  * Strict server-side Privacy Firewall.
- * Filters evidence, insights, and plans BEFORE sending anything to Gemini for public story generation.
- *
- * Rules:
- * 1. Only evidence where `isPrivate === false` AND id is in `approvedEvidenceIds` passes.
- * 2. An insight passes ONLY if it is accepted/revised, has >= 1 evidence reference, and EVERY supporting/contradictory ID it references is in the approved public set.
- * 3. A plan passes ONLY if ALL of its evidenceIds and insightIds are in the approved public sets.
+ * Excludes BOTH "private" AND "sensitive" records (plus any unapproved public records)
+ * and blocks ANY insight or plan derived from blocked records.
  */
 export function applyPrivacyFirewall(params: {
   evidence: Evidence[];
@@ -178,11 +237,17 @@ export function applyPrivacyFirewall(params: {
   const blockedReasons: string[] = [];
 
   let privateEvidenceBlocked = 0;
+  let sensitiveEvidenceBlocked = 0;
   let unapprovedEvidenceBlocked = 0;
   const publicEvidence: Evidence[] = [];
 
   for (const record of params.evidence) {
-    if (record.isPrivate) {
+    const level = getPrivacyLevel(record);
+    if (level === "sensitive") {
+      sensitiveEvidenceBlocked += 1;
+      continue;
+    }
+    if (level === "private") {
       privateEvidenceBlocked += 1;
       continue;
     }
@@ -193,6 +258,11 @@ export function applyPrivacyFirewall(params: {
     publicEvidence.push(record);
   }
 
+  if (sensitiveEvidenceBlocked > 0) {
+    blockedReasons.push(
+      `Blocked ${sensitiveEvidenceBlocked} sensitive evidence record(s).`
+    );
+  }
   if (privateEvidenceBlocked > 0) {
     blockedReasons.push(
       `Blocked ${privateEvidenceBlocked} private evidence record(s).`
@@ -205,7 +275,6 @@ export function applyPrivacyFirewall(params: {
   }
 
   const publicEvidenceIdSet = new Set(publicEvidence.map((e) => e.id));
-
   const publicInsights: Insight[] = [];
   let insightsBlocked = 0;
 
@@ -221,15 +290,14 @@ export function applyPrivacyFirewall(params: {
     if (allRefs.length === 0) {
       insightsBlocked += 1;
       blockedReasons.push(
-        `Blocked insight "${insight.title}" because it had no verifiable public evidence IDs.`
+        `Blocked insight "${insight.title}" (no verifiable public evidence IDs).`
       );
       continue;
     }
-    const touchesNonPublic = allRefs.some((id) => !publicEvidenceIdSet.has(id));
-    if (touchesNonPublic) {
+    if (allRefs.some((id) => !publicEvidenceIdSet.has(id))) {
       insightsBlocked += 1;
       blockedReasons.push(
-        `Blocked insight "${insight.title}" because it derives from private or unapproved evidence.`
+        `Blocked insight "${insight.title}" (references private, sensitive, or unapproved evidence).`
       );
       continue;
     }
@@ -250,7 +318,7 @@ export function applyPrivacyFirewall(params: {
     if (!evidenceSafe || !insightsSafe) {
       plansBlocked += 1;
       blockedReasons.push(
-        `Blocked plan "${plan.goal}" because it depends on private, unapproved, or excluded references.`
+        `Blocked plan "${plan.goal}" (depends on private, sensitive, or excluded references).`
       );
       continue;
     }
@@ -264,6 +332,7 @@ export function applyPrivacyFirewall(params: {
     report: {
       publicEvidenceSubmitted: publicEvidence.length,
       privateEvidenceBlocked,
+      sensitiveEvidenceBlocked,
       unapprovedEvidenceBlocked,
       insightsUsed: publicInsights.length,
       insightsBlocked,
@@ -284,6 +353,7 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
   let datedRecords = 0;
   let undatedRecords = 0;
   let privateCount = 0;
+  let sensitiveCount = 0;
   let publicCount = 0;
   let verifiedCount = 0;
   let totalExpenses = 0;
@@ -294,7 +364,9 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
   const yearCounts = new Map<number, number>();
 
   for (const rec of evidence) {
-    if (rec.isPrivate) privateCount += 1;
+    const level = getPrivacyLevel(rec);
+    if (level === "sensitive") sensitiveCount += 1;
+    else if (level === "private") privateCount += 1;
     else publicCount += 1;
     if (rec.verified) verifiedCount += 1;
 
@@ -321,11 +393,13 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
         count: 0,
         publicCount: 0,
         privateCount: 0,
+        sensitiveCount: 0,
         expenseTotal: 0,
         categories: {},
       };
       existing.count += 1;
-      if (rec.isPrivate) existing.privateCount += 1;
+      if (level === "sensitive") existing.sensitiveCount += 1;
+      else if (level === "private") existing.privateCount += 1;
       else existing.publicCount += 1;
       if (typeof rec.amount === "number" && Number.isFinite(rec.amount)) {
         existing.expenseTotal = Number(
@@ -361,13 +435,12 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
         count: 0,
         publicCount: 0,
         privateCount: 0,
+        sensitiveCount: 0,
         expenseTotal: 0,
         categories: {},
       };
       monthly.push(bucket);
-      if (bucket.count === 0) {
-        missingMonths.push(monthKey);
-      }
+      if (bucket.count === 0) missingMonths.push(monthKey);
     }
   }
 
@@ -386,6 +459,7 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
     datedRecords,
     undatedRecords,
     privateCount,
+    sensitiveCount,
     publicCount,
     verifiedCount,
     dateRange: { start: minDate, end: maxDate },
@@ -400,8 +474,68 @@ export function computeDatasetStats(evidence: Evidence[]): DatasetStats {
   };
 }
 
+const DIMENSION_KEYWORDS: Record<LifeDimensionKey, RegExp> = {
+  Productivity: /\b(work|project|projects|ship|launch|deploy|task|career|retro|sprint|calendar|office|meeting|client)\b/i,
+  Learning: /\b(learn|learning|course|study|book|read|sql|ml|ai|workshop|cert|research|skill)\b/i,
+  Relationships: /\b(relationship|relationships|friend|friends|family|team|community|partner|dinner|trip|social|mentor)\b/i,
+  Finances: /\b(finance|finances|expense|expenses|budget|spend|spending|salary|invest|save|saving|receipt|purchase|laptop)\b/i,
+  "Personal Growth": /\b(goal|goals|reflection|journal|growth|habit|habits|mindset|review|plan|clarity|scope|decision)\b/i,
+  "Well-being": /\b(health|well-being|wellbeing|sleep|run|gym|walk|workout|doctor|therapy|therapist|rest|burnout|stress|fitness)\b/i,
+};
+
 /**
- * Deterministic lookup helpers used both in UI and as Gemini function-calling tools in Ask ANVAY.
+ * Derive Life Fingerprint evidence density across 6 dimensions strictly from actual records.
+ * Returns relative record density (0-100 scaled to max dimension) — NEVER subjective scores.
+ */
+export function computeLifeFingerprint(evidence: Evidence[]): LifeDimensionStat[] {
+  const keys = Object.keys(DIMENSION_KEYWORDS) as LifeDimensionKey[];
+  const buckets = keys.map((dimension) => ({
+    dimension,
+    evidenceIds: [] as string[],
+    categoriesSet: new Set<string>(),
+  }));
+
+  for (const rec of evidence) {
+    const hay = `${rec.category} ${rec.source} ${rec.excerpt} ${rec.observation}`;
+    let matchedAny = false;
+    for (const bucket of buckets) {
+      if (DIMENSION_KEYWORDS[bucket.dimension].test(hay)) {
+        bucket.evidenceIds.push(rec.id);
+        bucket.categoriesSet.add(rec.category);
+        matchedAny = true;
+      }
+    }
+    if (!matchedAny) {
+      const growthBucket = buckets.find((b) => b.dimension === "Personal Growth");
+      if (growthBucket) {
+        growthBucket.evidenceIds.push(rec.id);
+        growthBucket.categoriesSet.add(rec.category);
+      }
+    }
+  }
+
+  const maxCount = Math.max(1, ...buckets.map((b) => b.evidenceIds.length));
+  const totalCount = Math.max(1, evidence.length);
+
+  return buckets.map((b) => ({
+    dimension: b.dimension,
+    count: b.evidenceIds.length,
+    densityPercent:
+      b.evidenceIds.length === 0
+        ? 0
+        : Math.round((b.evidenceIds.length / maxCount) * 100),
+    sharePercent:
+      evidence.length === 0
+        ? 0
+        : Math.round((b.evidenceIds.length / totalCount) * 100),
+    sufficient: b.evidenceIds.length >= 3,
+    categoriesMatched: Array.from(b.categoriesSet).sort(),
+    evidenceIds: b.evidenceIds,
+  }));
+}
+
+/**
+ * Deterministic lookup helpers used in UI and as Gemini function-calling tools in Ask ANVAY.
  */
 export function runLedgerTool(
   evidence: Evidence[],
@@ -446,6 +580,7 @@ export function runLedgerTool(
         datedRecords: stats.datedRecords,
         undatedRecords: stats.undatedRecords,
         privateCount: stats.privateCount,
+        sensitiveCount: stats.sensitiveCount,
         publicCount: stats.publicCount,
         verifiedCount: stats.verifiedCount,
       };
@@ -495,7 +630,7 @@ export function runLedgerTool(
 }
 
 /**
- * Generate an RFC 5545 compliant .ics file for Future Architect action plan review dates and actions.
+ * Generate RFC 5545 .ics calendar events for Future Architect plans.
  */
 export function generatePlanIcs(plans: ActionPlanItem[]): string {
   const esc = (value: string) =>
@@ -549,9 +684,6 @@ export function generatePlanIcs(plans: ActionPlanItem[]): string {
   return lines.join("\r\n");
 }
 
-/**
- * Format a PublicStory into clean downloadable Markdown / plain text excluding removed sections.
- */
 export function formatStoryAsMarkdown(story: PublicStory): string {
   const includedSections = story.sections.filter((s) => !s.excluded);
   const lines: string[] = [
@@ -560,9 +692,11 @@ export function formatStoryAsMarkdown(story: PublicStory): string {
     "",
     `Year: ${story.yearLabel} | Generated: ${new Date(story.generatedAt).toISOString().slice(0, 10)}`,
     "",
-    story.openingNote,
-    "",
   ];
+  if (story.yearInOneSentence) {
+    lines.push(`> ${story.yearInOneSentence}`, "");
+  }
+  lines.push(story.openingNote, "");
 
   for (const section of includedSections) {
     lines.push(`## ${section.heading}`);
@@ -575,10 +709,49 @@ export function formatStoryAsMarkdown(story: PublicStory): string {
 
   lines.push("## Looking Ahead");
   lines.push(story.closingCommitment);
+  if (story.letterToFutureSelf) {
+    lines.push("", "## A Letter to My Future Self", story.letterToFutureSelf);
+  }
   lines.push("");
   lines.push("---");
   lines.push(
-    `Privacy Firewall Report: ${story.firewallReport.publicEvidenceSubmitted} public record(s) approved, ${story.firewallReport.privateEvidenceBlocked} private record(s) blocked, ${story.firewallReport.insightsBlocked} insight(s) blocked.`
+    `Privacy Firewall Report: ${story.firewallReport.publicEvidenceSubmitted} public approved, ${story.firewallReport.privateEvidenceBlocked} private blocked, ${story.firewallReport.sensitiveEvidenceBlocked} sensitive blocked, ${story.firewallReport.insightsBlocked} insight(s) blocked.`
+  );
+  return lines.join("\n");
+}
+
+export function formatStoryAsPlainText(story: PublicStory): string {
+  const includedSections = story.sections.filter((s) => !s.excluded);
+  const lines: string[] = [
+    story.title.toUpperCase(),
+    story.subtitle,
+    `Year: ${story.yearLabel} | Generated: ${new Date(story.generatedAt).toISOString().slice(0, 10)}`,
+    "",
+  ];
+  if (story.yearInOneSentence) {
+    lines.push(`"${story.yearInOneSentence}"`, "");
+  }
+  lines.push(story.openingNote, "");
+
+  for (const section of includedSections) {
+    lines.push(section.heading.toUpperCase());
+    lines.push("-".repeat(Math.min(60, section.heading.length)));
+    lines.push(section.body);
+    if (section.evidenceIds.length > 0) {
+      lines.push(`References: ${section.evidenceIds.join(", ")}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("LOOKING AHEAD");
+  lines.push("-------------");
+  lines.push(story.closingCommitment);
+  if (story.letterToFutureSelf) {
+    lines.push("", "LETTER TO FUTURE SELF", "---------------------", story.letterToFutureSelf);
+  }
+  lines.push("");
+  lines.push(
+    `Privacy Firewall Audit: ${story.firewallReport.publicEvidenceSubmitted} public approved, ${story.firewallReport.privateEvidenceBlocked} private blocked, ${story.firewallReport.sensitiveEvidenceBlocked} sensitive blocked, ${story.firewallReport.insightsBlocked} insight(s) blocked.`
   );
   return lines.join("\n");
 }

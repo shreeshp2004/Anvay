@@ -53,6 +53,22 @@ export function checkRateLimit(request: Request): {
   return { allowed: true, retryAfterSeconds: 0 };
 }
 
+export const MAX_JSON_BODY_BYTES = 1_500_000; // 1.5 MB guard for JSON API routes
+
+/**
+ * Reject oversized JSON payloads before parsing.
+ */
+export function checkJsonBodySize(request: Request): {
+  ok: boolean;
+  bytes: number;
+} {
+  const header = request.headers.get("content-length");
+  if (!header) return { ok: true, bytes: 0 };
+  const bytes = Number(header);
+  if (!Number.isFinite(bytes)) return { ok: true, bytes: 0 };
+  return { ok: bytes <= MAX_JSON_BODY_BYTES, bytes };
+}
+
 /**
  * Defang closing delimiter tags inside untrusted user/uploaded content so it cannot escape
  * the <untrusted_data> fence passed to Gemini.
